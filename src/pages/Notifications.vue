@@ -33,7 +33,7 @@ function open(id: string, to: string) {
       </div>
     </div>
 
-    <div class="cat-tabs">
+    <div class="cat-tabs chips">
       <button v-for="c in NOTIFY_CATS" :key="c" type="button" class="chip" :class="{ on: tab === c }" @click="tab = c">{{ c }}<span v-if="unreadIn(c)" class="count">{{ unreadIn(c) }}</span></button>
     </div>
 
@@ -52,6 +52,10 @@ function open(id: string, to: string) {
 </template>
 
 <style scoped>
+/* 頁簽樣式用全站 .chips；未讀數沒選中時標紅 */
+.cat-tabs > .chip:not(.on) .count {
+  color: var(--red);
+}
 .cat-tabs {
   display: flex;
   flex-wrap: wrap;
@@ -59,26 +63,8 @@ function open(id: string, to: string) {
   margin-bottom: 12px;
 }
 
-.chip {
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  padding: 4px 12px;
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
 
-.chip.on {
-  border-color: var(--teal);
-  background: var(--teal-soft);
-}
 
-.chip .count {
-  margin-left: 6px;
-  color: var(--red);
-}
 
 .list {
   list-style: none;

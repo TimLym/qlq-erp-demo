@@ -14,7 +14,7 @@ import MilestoneSummaryCard from './MilestoneSummaryCard.vue'
 import MilestoneDialog from './MilestoneDialog.vue'
 import MarginGauge from './MarginGauge.vue'
 import { useQuoteSubmit } from '../composables/useQuoteSubmit'
-import { deals, quotes, orders, isOrderClosed, isGuarantee, guaranteeReasons, quoteTotal, pipelineStages, stageDefaultProb, isIdle, stageIdleDays, type Deal, type Milestone, type PipelineStage, type GuaranteeReason } from '../mock/data'
+import { deals, quotes, orders, isOrderClosed, isGuarantee, guaranteeReasons, guaranteeReasonText, quoteTotal, pipelineStages, stageDefaultProb, isIdle, stageIdleDays, type Deal, type Milestone, type PipelineStage, type GuaranteeReason } from '../mock/data'
 import { useAppStore } from '../stores/app'
 import { evaluate, routing } from '../mock/routing'
 import { money, pct, dateTime } from '../utils/format'
@@ -203,21 +203,26 @@ const canCollab = computed(() => !!deal.value && canOperatePage.value && deal.va
 
 /* 報價單版本工作區在 QuoteWorkbench；這裡只接送審、簽核單與系統留言 */
 const dealOrder = computed(() => (deal.value ? orders.find((o) => o.dealId === deal.value!.id && !o.voidedAt) : undefined))
-/* 保證單：客戶已回簽 v、還沒送審、還沒有 SO 或保證單時，可以先轉保證單（不計業績、可派工） */
+/* 保證單：客戶已回簽、還沒送審、還沒有 SO 或保證單時可以上（不計業績、可派工）；入口只在上單條件卡 */
 const signedQuote = computed(() => [...dealQuotes.value].filter((q) => q.status === '報價回簽').sort((a, b) => b.version - a.version)[0])
 const canGuarantee = computed(() => !!signedQuote.value && !signedQuote.value.submittedAt && !dealOrder.value && canEditQuote.value && !store.approvals.some((a) => a.dealId === deal.value?.id && a.type === '上單' && a.status === '待簽核'))
 const gOpen = ref(false)
-const gForm = ref<{ reason: GuaranteeReason; note: string }>({ reason: '議價中', note: '' })
+/* 原因多選：廠商議價中由回簽版本的「議價中」內部項次自動帶，不能自己勾；其他三個自己勾 */
+const gForm = ref<{ reasons: GuaranteeReason[]; note: string }>({ reasons: [], note: '' })
+const gBargain = computed(() => (signedQuote.value?.lines ?? []).filter((l) => l.vendor !== '自有工程' && l.bargaining && !l.vendorQuoteFile && l.qty - Math.min(l.stockQty ?? 0, l.qty) > 0))
 function startGuarantee() {
-  gForm.value = { reason: deal.value?.preOrder ? '預下單' : '議價中', note: '' }
+  gForm.value = { reasons: [...(gBargain.value.length ? (['廠商議價中'] as GuaranteeReason[]) : []), ...(deal.value?.preOrder ? (['預下單'] as GuaranteeReason[]) : [])], note: '' }
   gOpen.value = true
+}
+function toggleReason(r: GuaranteeReason, on: boolean) {
+  gForm.value.reasons = on ? [...new Set([...gForm.value.reasons, r])] : gForm.value.reasons.filter((x) => x !== r)
 }
 function submitGuarantee() {
   const d = deal.value
-  if (!d) return
-  const g = store.createGuarantee(d, gForm.value.reason, gForm.value.note)
+  if (!d || !gForm.value.reasons.length) return
+  const g = store.createGuarantee(d, gForm.value.reasons, gForm.value.note)
   gOpen.value = false
-  if (g) ElMessage.success(`已轉保證單 ${g.soNo}，不計業績；議價完成後照常上單送審`)
+  if (g) ElMessage.success(`已上保證單 ${g.soNo}（${guaranteeReasonText(g)}），不計業績；原因解除後照常上單送審`)
 }
 const canEditQuote = computed(
   () => !!deal.value && canOperatePage.value && deal.value.stage !== 'SO已成立' && deal.value.stage !== '未成交' && (deal.value.ownerId === store.currentUserId || ['業務主管', '執行長'].includes(store.role)),
@@ -321,7 +326,7 @@ const stageTag: Record<string, string> = {
           <div class="eyebrow">
             <span class="num">{{ deal.dealNo }}</span>
             <span class="tag" :class="stageTag[deal.stage]">{{ deal.stage }}</span>
-            <button v-if="dealOrder && isGuarantee(dealOrder) && canOrdersPage" type="button" class="tag amber link" :title="`開啟保證單 ${dealOrder.soNo}`" @click="openOrder(dealOrder.soNo)">保證單 {{ dealOrder.soNo }} · {{ dealOrder.guaranteeReason }}</button>
+            <button v-if="dealOrder && isGuarantee(dealOrder) && canOrdersPage" type="button" class="tag amber link" :title="`開啟保證單 ${dealOrder.soNo}`" @click="openOrder(dealOrder.soNo)">保證單 {{ dealOrder.soNo }} · {{ guaranteeReasonText(dealOrder) }}</button>
             <span v-else-if="dealOrder" class="tag slate" :title="dealOrder.soNo">{{ dealOrder.soNo }} · {{ isOrderClosed(dealOrder) ? '結案' : dealOrder.acceptedAt ? '已驗收' : `到客戶 ${pctText(supplyProgress(dealOrder).delivered)}` }}</span>
             <span v-if="deal.kind !== '新購'" class="tag slate">{{ deal.kind }}</span>
             <button v-if="renewalOf" type="button" class="tag teal link" :title="`開啟原商機 ${renewalOf.dealNo}`" @click="emit('open', renewalOf.id)">續約自 {{ renewalOf.dealNo }}<template v-if="renewalOfOrder"> · {{ renewalOfOrder.soNo }}</template></button>
@@ -337,7 +342,6 @@ const stageTag: Record<string, string> = {
           <el-button v-if="store.canReleaseIdle(deal)" type="danger" plain @click="release">釋放</el-button>
           <el-button v-if="canSeeMoney && deal.prepay && !deal.prepayApprovalId && deal.stage !== '未成交' && canEditQuote" @click="startPrepay">申請預付款</el-button>
           <span v-else-if="deal.prepayApprovalId" class="tag amber">預付款簽核中</span>
-          <el-button v-if="canGuarantee" @click="startGuarantee">轉保證單</el-button>
           <el-button @click="emit('close')">關閉</el-button>
         </div>
       </header>
@@ -399,8 +403,13 @@ const stageTag: Record<string, string> = {
                 :can-act="canCollab"
                 :return-note="qs.lastReturnNote"
                 :lost-reason="deal.lostReason"
+                :can-guarantee="canGuarantee"
+                :bargaining="qs.bargainingLines.length"
+                :guarantee-no="qs.guaranteeOrder?.soNo"
+                :can-open-order="canOrdersPage"
                 @update:reason="(v: string) => (qs.reason = v)"
                 @submit="submitFromCard"
+                @guarantee="startGuarantee"
                 @open-quote="activeTab = 'quotes'"
                 @open-approval="openApproval"
                 @open-order="openOrder"
@@ -536,7 +545,7 @@ const stageTag: Record<string, string> = {
         </div>
         <el-form-item label="案件屬性">
           <div class="attr-row">
-            <el-checkbox v-model="edit.preOrder" :disabled="locked">預下單（未回簽先向原廠下單，PO 需主管核准）</el-checkbox>
+            <el-checkbox v-model="edit.preOrder" :disabled="locked">預下單（上單前先向原廠下單，PO 需主管核准）</el-checkbox>
             <el-checkbox v-model="edit.prepay" :disabled="locked">預付（上單後產生預付款簽核單）</el-checkbox>
           </div>
         </el-form-item>
@@ -552,20 +561,23 @@ const stageTag: Record<string, string> = {
     <MilestoneDialog v-model="msOpen" :milestones="qs.milestones" :total="qs.revenue" :title="deal ? `${deal.dealNo} 請款條件` : ''" @save="saveMilestones" />
     <UploadDialog v-if="deal" v-model="uploading" :ref-no="deal.dealNo" :party="deal.customer" simple title="上傳其他附件" />
 
-    <el-dialog v-model="gOpen" title="轉保證單" width="480px" append-to-body>
+    <el-dialog v-model="gOpen" title="上保證單" width="520px" append-to-body>
       <el-form label-position="top">
-        <el-form-item label="原因" required>
-          <el-radio-group v-model="gForm.reason">
-            <el-radio-button v-for="r in guaranteeReasons" :key="r" :value="r">{{ r }}</el-radio-button>
-          </el-radio-group>
+        <el-form-item label="原因（可多選）" required>
+          <div class="g-reasons">
+            <template v-for="r in guaranteeReasons" :key="r">
+              <el-checkbox v-if="r === '廠商議價中'" :model-value="gBargain.length > 0" disabled>廠商議價中<span v-if="gBargain.length" class="muted small">　{{ gBargain.map((l) => l.intSku || l.extName).join('、') }}</span><span v-else class="muted small">　沒有議價中的內部項次</span></el-checkbox>
+              <el-checkbox v-else :model-value="gForm.reasons.includes(r)" @update:model-value="(v: boolean | string | number) => toggleReason(r, !!v)">{{ r }}</el-checkbox>
+            </template>
+          </div>
         </el-form-item>
         <el-form-item label="備註">
-          <el-input v-model="gForm.note" type="textarea" :rows="2" />
+          <el-input v-model="gForm.note" type="textarea" :rows="2" placeholder="選填" />
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="gOpen = false">取消</el-button>
-        <el-button type="primary" @click="submitGuarantee">轉保證單</el-button>
+        <el-button type="primary" :disabled="!gForm.reasons.length" @click="submitGuarantee">上保證單</el-button>
       </template>
     </el-dialog>
     <el-dialog v-model="prepayOpen" title="申請預付款" width="480px">
@@ -581,6 +593,7 @@ const stageTag: Record<string, string> = {
 </template>
 
 <style scoped>
+.g-reasons { display: flex; flex-direction: column; align-items: flex-start; }
 .serials {
   display: flex;
   flex-direction: column;

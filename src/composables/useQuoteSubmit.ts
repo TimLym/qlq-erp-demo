@@ -21,6 +21,8 @@ export interface SubmitChecklistItem {
 export function useQuoteSubmit(dealId: Ref<string | null | undefined>, activeQuoteId: Ref<string>) {
   const store = useAppStore()
   const deal = computed(() => deals.find((d) => d.id === dealId.value))
+  /* 這個商機已經有的保證單（還沒作廢、還沒轉正式） */
+  const guaranteeOrder = computed(() => orders.find((o) => o.dealId === dealId.value && o.phase === '保證單' && !o.voidedAt))
   const dealQuotes = computed(() => quotes.filter((q) => q.dealId === dealId.value).sort((a, b) => b.version - a.version))
   const q = computed<Quote | undefined>(() => dealQuotes.value.find((x) => x.id === activeQuoteId.value) ?? dealQuotes.value[0])
 
@@ -135,6 +137,8 @@ export function useQuoteSubmit(dealId: Ref<string | null | undefined>, activeQuo
     if (!stageOk.value) list.push('階段未達「待接單」')
     if (!x.signbackFile) list.push('尚未上傳客戶回簽')
     if (missingFiles.value.length) list.push(`${missingFiles.value.length} 項缺廠商報價單`)
+    /* 1117：廠商還在議價的項次不能正式上單，只能上保證單；報價單補齊後才能送審 */
+    if (bargainingLines.value.length) list.push(isRetry.value ? `${bargainingLines.value.length} 項廠商議價中，廠商報價單補齊後才能重審` : guaranteeOrder.value ? `${bargainingLines.value.length} 項廠商議價中，補齊廠商報價單後才能正式送審（目前是保證單 ${guaranteeOrder.value.soNo}）` : `${bargainingLines.value.length} 項廠商議價中，只能上保證單`)
     if (missingCost.value) list.push(`${missingCost.value} 項成本未填`)
     /* 必填第二段：送審才檢查內部項次與期間 */
     const noInternal = x.items.filter((i) => !x.lines.some((l) => l.itemNo === i.no)).length
@@ -247,8 +251,8 @@ export function useQuoteSubmit(dealId: Ref<string | null | undefined>, activeQuo
     if (!x || !d) return [na('vendorFiles', '廠商報價單', '尚未建立報價單'), na('signback', '客戶報價單', '尚未建立報價單'), na('milestones', '請款條件', '—'), na('stage', '階段到「待接單」', d ? `目前 ${d.stage}` : '—')]
     const items: SubmitChecklistItem[] = []
     const needFiles = x.lines.filter(needsFile)
-    const bargainNote = bargainingLines.value.length ? `，${bargainingLines.value.length} 項議價中` : ''
-    items.push(!needFiles.length ? na('vendorFiles', '廠商報價單', '沒有採購項次') : { key: 'vendorFiles', label: '廠商報價單', status: missingFiles.value.length ? 'incomplete' : 'complete', detail: missingFiles.value.length ? `缺 ${missingFiles.value.length} 項` : `${needFiles.length - bargainingLines.value.length} 項已附${bargainNote}` })
+    const nBar = bargainingLines.value.length
+    items.push(!needFiles.length ? na('vendorFiles', '廠商報價單', '沒有採購項次') : { key: 'vendorFiles', label: '廠商報價單', status: missingFiles.value.length || nBar ? 'incomplete' : 'complete', detail: missingFiles.value.length ? `缺 ${missingFiles.value.length} 項` : nBar ? `${nBar} 項議價中，${isRetry.value ? '補齊後才能重審' : guaranteeOrder.value ? '補齊後才能正式送審' : '只能上保證單'}` : `${needFiles.length} 項已附` })
     items.push({ key: 'signback', label: '客戶報價單', status: x.signbackFile ? 'complete' : 'incomplete', detail: x.signbackFile ? '已回簽' : '尚未回簽' })
     if (isRetry.value) items.push(na('milestones', '請款條件', '合約變更沿用原 SO'))
     else {
@@ -263,5 +267,5 @@ export function useQuoteSubmit(dealId: Ref<string | null | undefined>, activeQuo
   const canEditMilestones = computed(() => internalEditable.value && !isRetry.value && !!q.value)
   const submitLabel = computed(() => `${isRetry.value ? '重審送審' : isReturned.value ? '補件並重新送審' : '上單送審'}並鎖定 v${q.value?.version ?? ''}`)
 
-  return { order, quoteVersion, state, checklistItems, canSubmit, canEditMilestones, submitLabel, deal, dealQuotes, q, salesSide, canNewVersion, changeOrder, isChangeQuote, isLatest, draftEditable, internalEditable, submitStage, isRetry, retryOrder, baseQuote, quoteApproval, approvalPending, returnedApproval, isReturned, lineEditable, attempt, lastReturnNote, superseded, withTax, revenue, revenueTax, itemTax, bargainingLines, cost, margin, linesOf, itemRevenue, itemCost, itemCostKnown, itemMargin, stockPart, buyPart, lineUnitCost, missingCost, needsFile, missingFiles, stockFor, canUseStock, stockMode, setStockMode, milestones, routeOf, routeResolved, routePreview, needReason, flags, stageOk, reason, blockers, diff, submit }
+  return { guaranteeOrder, order, quoteVersion, state, checklistItems, canSubmit, canEditMilestones, submitLabel, deal, dealQuotes, q, salesSide, canNewVersion, changeOrder, isChangeQuote, isLatest, draftEditable, internalEditable, submitStage, isRetry, retryOrder, baseQuote, quoteApproval, approvalPending, returnedApproval, isReturned, lineEditable, attempt, lastReturnNote, superseded, withTax, revenue, revenueTax, itemTax, bargainingLines, cost, margin, linesOf, itemRevenue, itemCost, itemCostKnown, itemMargin, stockPart, buyPart, lineUnitCost, missingCost, needsFile, missingFiles, stockFor, canUseStock, stockMode, setStockMode, milestones, routeOf, routeResolved, routePreview, needReason, flags, stageOk, reason, blockers, diff, submit }
 }

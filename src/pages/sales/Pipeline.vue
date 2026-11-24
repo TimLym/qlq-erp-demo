@@ -5,12 +5,13 @@ import { AgGridVue } from 'ag-grid-vue3'
 import { themeQuartz, type ColDef, type GridApi, type GridReadyEvent, type RowClickedEvent } from 'ag-grid-community'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Setting, Plus } from '@element-plus/icons-vue'
-import { deals, orders, customers, dealMembers, stageDefaultProb, isOrderClosed, stageIdleDays, IDLE_DAYS, type Deal } from '../../mock/data'
+import { deals, orders, customers, dealMembers, pipelineStages, stageDefaultProb, isOrderClosed, stageIdleDays, IDLE_DAYS, type Deal } from '../../mock/data'
 import { useAppStore } from '../../stores/app'
 import { deptWarningOf } from '../../utils/deptCheck'
 import { themes } from '../../theme'
 import { money, pct, dateTime } from '../../utils/format'
 import DealDrawer from '../../components/DealDrawer.vue'
+import { pickFilter, moneyBucket, MONEY_BUCKETS, ageBucket, AGE_BUCKETS } from '../../utils/checkFilter'
 import MembersDialog from '../../components/MembersDialog.vue'
 
 const route = useRoute()
@@ -105,24 +106,25 @@ function engRenderer(p: { data?: Deal }) {
 }
 const columnDefs = ref<ColDef<Deal>[]>([
   { colId: 'collab', headerName: '協作', width: 92, pinned: 'left', sortable: false, filter: false, resizable: false, cellRenderer: collabRenderer, cellClass: 'collab-cell' },
-  { field: 'dealNo', headerName: '商機編號', width: 160, pinned: 'left', cellClass: 'num', cellRenderer: (p: { data?: Deal; value: string }) => (p.data && store.accessOf(p.data) === 'member' ? `${p.value} <span class="tag slate mini">協作</span>` : p.value) },
-  { field: 'customer', headerName: '客戶', width: 150 },
-  { field: 'customerDept', headerName: '承辦人', width: 150, valueGetter: (p) => contactOf(p.data as Deal) },
-  { field: 'product', headerName: '需求摘要', flex: 1, minWidth: 220 },
-  { field: 'stage', headerName: '階段', width: 150, valueGetter: (p) => stageLabel(p.data as Deal), cellClass: (p) => `stage-${(p.data as Deal).stage}` },
-  { field: 'prob', headerName: '機率', width: 80, type: 'rightAligned', valueGetter: (p) => (p.data ? moneyOf(p.data, p.data.prob) : null), valueFormatter: (p) => (p.value === null ? '—' : pct(p.value, 0)), cellClass: 'num' },
-  { field: 'owner', headerName: '負責業務', width: 100 },
+  { field: 'dealNo', headerName: '商機編號', width: 160, pinned: 'left', cellClass: 'num', ...pickFilter<Deal>((d) => d.dealNo), cellRenderer: (p: { data?: Deal; value: string }) => (p.data && store.accessOf(p.data) === 'member' ? `${p.value} <span class="tag slate mini">協作</span>` : p.value) },
+  { field: 'customer', headerName: '客戶', width: 150, ...pickFilter<Deal>((d) => d.customer) },
+  { field: 'customerDept', headerName: '承辦人', width: 150, valueGetter: (p) => contactOf(p.data as Deal), ...pickFilter<Deal>((d) => contactOf(d)) },
+  { field: 'product', headerName: '需求摘要', flex: 1, minWidth: 220, ...pickFilter<Deal>((d) => d.product) },
+  { field: 'stage', headerName: '階段', width: 150, ...pickFilter<Deal>((d) => stageLabel(d), [...pipelineStages]), valueGetter: (p) => stageLabel(p.data as Deal), cellClass: (p) => `stage-${(p.data as Deal).stage}` },
+  { field: 'prob', headerName: '機率', width: 80, ...pickFilter<Deal>((d) => { const v = moneyOf(d, d.prob); return v === null ? null : pct(v, 0) }, Array.from({ length: 21 }, (_, i) => `${i * 5}%`)), valueGetter: (p) => (p.data ? moneyOf(p.data, p.data.prob) : null), valueFormatter: (p) => (p.value === null ? '—' : pct(p.value, 0)), cellClass: 'num ag-right-aligned-cell' },
+  { field: 'owner', headerName: '負責業務', width: 100, ...pickFilter<Deal>((d) => d.owner) },
   { colId: 'eng', headerName: '工程支援', width: 170, valueGetter: (p) => (p.data ? store.engSummary(p.data).weight : 0), comparator: (a: number, b: number) => a - b, cellRenderer: engRenderer, cellClass: 'eng-cell', filter: false, sort: store.role === '工程主管' ? 'desc' : null },
-  { field: 'amount', headerName: '預估金額', width: 130, type: 'rightAligned', valueGetter: (p) => (p.data ? moneyOf(p.data, p.data.amount) : null), valueFormatter: (p) => (p.value === null ? '—' : money(p.value)), cellClass: 'num' },
-  { field: 'expectClose', headerName: '預計成交', width: 110, cellClass: 'num' },
-  { field: 'kind', headerName: '類型', width: 110, valueGetter: (p) => (p.data ? `${p.data.kind}${p.data.renewalOfDealId ? ' · 續約' : ''}` : '') },
-  { field: 'via', headerName: '交易', width: 90, hide: true },
-  { field: 'quoteVersions', headerName: '報價版本', width: 95, type: 'rightAligned', hide: true },
-  { field: 'nextAction', headerName: '下一步', width: 260, hide: true },
-  { field: 'updatedAt', headerName: '最後更新', width: 190, valueFormatter: (p) => dateTime(p.value) + (idleDays(p.data as Deal) >= IDLE_DAYS ? '（閒置）' : ''), cellClass: (p) => (idleDays(p.data as Deal) >= IDLE_DAYS ? 'idle-cell' : '') },
+  { field: 'amount', headerName: '預估金額', width: 130, ...pickFilter<Deal>((d) => moneyBucket(moneyOf(d, d.amount)), MONEY_BUCKETS), valueGetter: (p) => (p.data ? moneyOf(p.data, p.data.amount) : null), valueFormatter: (p) => (p.value === null ? '—' : money(p.value)), cellClass: 'num ag-right-aligned-cell' },
+  { field: 'expectClose', headerName: '預計成交', width: 110, cellClass: 'num', ...pickFilter<Deal>((d) => (d.expectClose ? `${d.expectClose.slice(0, 4)} 年 ${Number(d.expectClose.slice(5, 7))} 月` : null)) },
+  { field: 'kind', headerName: '類型', width: 110, ...pickFilter<Deal>((d) => `${d.kind}${d.renewalOfDealId ? ' · 續約' : ''}`), valueGetter: (p) => (p.data ? `${p.data.kind}${p.data.renewalOfDealId ? ' · 續約' : ''}` : '') },
+  { field: 'via', headerName: '交易', width: 90, hide: true, ...pickFilter<Deal>((d) => d.via) },
+  { field: 'quoteVersions', headerName: '報價版本', width: 95, hide: true, cellClass: 'num ag-right-aligned-cell', ...pickFilter<Deal>((d) => `${d.quoteVersions} 版`, Array.from({ length: 21 }, (_, i) => `${i} 版`)) },
+  { field: 'nextAction', headerName: '下一步', width: 260, hide: true, ...pickFilter<Deal>((d) => d.nextAction) },
+  { field: 'updatedAt', headerName: '最後更新', width: 190, ...pickFilter<Deal>((d) => ageBucket(Math.floor((Date.now() - Date.parse(d.updatedAt)) / 864e5)), AGE_BUCKETS), valueFormatter: (p) => dateTime(p.value) + (idleDays(p.data as Deal) >= IDLE_DAYS ? '（閒置）' : ''), cellClass: (p) => (idleDays(p.data as Deal) >= IDLE_DAYS ? 'idle-cell' : '') },
 ])
 
-const defaultColDef: ColDef = { sortable: true, filter: true, resizable: true }
+/* 篩選一律是勾選式（每欄自己指定），沒指定的欄不給篩選 */
+const defaultColDef: ColDef = { sortable: true, filter: false, resizable: true }
 const quick = ref('')
 const api = shallowRef<GridApi<Deal> | null>(null)
 
@@ -514,7 +516,7 @@ onMounted(() => {
         <el-form-item label="案件屬性">
           <div class="attr-row">
             <el-checkbox v-model="form.needsEng">需工程支援（建立後送工程主管派工）</el-checkbox>
-            <el-checkbox v-model="form.preOrder">預下單（未回簽先向原廠下單，PO 需主管核准）</el-checkbox>
+            <el-checkbox v-model="form.preOrder">預下單（上單前先向原廠下單，PO 需主管核准）</el-checkbox>
             <el-checkbox v-model="form.prepay">預付（會產生預付款簽核單）</el-checkbox>
           </div>
         </el-form-item>

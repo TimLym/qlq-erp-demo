@@ -19,12 +19,21 @@ export function checkExtra(m, issues) {
       if (needsExpiry(n) && !(l.months > 0)) issues.push(`${tag} 內部項次 ${l.no}「${l.extName}」性質 ${n} 沒有期間（月）${q.status === '草稿' ? '（草稿，儲存時會被擋）' : ''}`)
       if (q.status !== '草稿') {
         if (buyPart(l) > 0 && l.unitCost === null) issues.push(`${tag} 內部項次 ${l.no}「${l.extName}」已回簽但成本未填`)
-        if (buyPart(l) > 0 && l.vendor !== '自有工程' && !l.vendorQuoteFile) issues.push(`${tag} 內部項次 ${l.no}「${l.extName}」已回簽但沒有廠商報價單`)
+        if (buyPart(l) > 0 && l.vendor !== '自有工程' && !l.vendorQuoteFile && !l.bargaining) issues.push(`${tag} 內部項次 ${l.no}「${l.extName}」已回簽但沒有廠商報價單`)
+        if (q.submittedAt && l.bargaining && !l.vendorQuoteFile && l.vendor !== '自有工程' && buyPart(l) > 0) issues.push(`${tag} 內部項次 ${l.no}「${l.extName}」廠商議價中卻已正式送審（議價中只能上保證單）`)
         if (l.vendor && l.vendor !== '自有工程' && !vendors.some((v) => v.name === l.vendor)) issues.push(`${tag} 內部項次 ${l.no} 的供應商 ${l.vendor} 不在供應商主檔`)
       }
     }
     for (const i of q.items) if (!q.lines.some((l) => l.itemNo === i.no)) issues.push(`${tag} 對外項次 ${i.no}「${i.custName}」沒有內部項次`)
     if (q.submittedAt && q.status !== '報價回簽') issues.push(`${tag} 已送審但狀態不是報價回簽`)
+  }
+
+  /* ---------- 保證單原因：廠商議價中要對得到報價版本的議價中項次 ---------- */
+  for (const o of orders.filter((x) => x.phase === '保證單')) {
+    const q = quotes.find((x) => x.id === o.quoteId)
+    const bar = (q?.lines ?? []).filter((l) => l.vendor !== '自有工程' && l.bargaining && !l.vendorQuoteFile && buyPart(l) > 0)
+    if (!(o.guaranteeReasons ?? []).length) issues.push(`保證單 ${o.soNo} 沒有原因`)
+    if (bar.length && !(o.guaranteeReasons ?? []).includes('廠商議價中') && !o.voidedAt) issues.push(`保證單 ${o.soNo} 的報價版本有 ${bar.length} 項廠商議價中，原因卻沒有「廠商議價中」`)
   }
 
   /* ---------- 訂單：到期項目、出貨、簽收、直送、驗收、流程紀錄、請款 ---------- */

@@ -24,10 +24,19 @@ const props = defineProps<{
   canAct: boolean
   returnNote?: string
   lostReason?: string
+  /** 客戶已回簽、還沒有 SO：可以上保證單。上單條件沒齊時主按鈕就是「上保證單」 */
+  canGuarantee?: boolean
+  /** 廠商議價中的項次數 */
+  bargaining?: number
+  /** 這個商機已經有的保證單編號 */
+  guaranteeNo?: string
+  /** 看得到訂單頁（才能開保證單） */
+  canOpenOrder?: boolean
 }>()
 const emit = defineEmits<{
   (e: 'update:reason', v: string): void
   (e: 'submit'): void
+  (e: 'guarantee'): void
   (e: 'open-quote'): void
   (e: 'open-approval', id: string): void
   (e: 'open-order', soNo: string): void
@@ -47,8 +56,14 @@ const LABEL: Record<QuoteSubmitState, [string, string]> = {
   'retry-returned': ['重審退回', 'red'],
   lost: ['未成交', 'slate'],
 }
-const stateLabel = computed(() => LABEL[props.state][0])
-const tone = computed(() => LABEL[props.state][1])
+/*
+ * 保證單只從這張卡上：首次上單（非合約變更）時，條件沒齊 → 主按鈕「上保證單」；條件齊了 → 主按鈕「上單」、旁邊次要「上保證單」。
+ * 已有保證單 → 條件沒齊時主按鈕改「開啟保證單」。有廠商議價中的項次一定不齊（只能上保證單）。
+ */
+const firstSubmit = computed(() => ['ready', 'returned'].includes(props.state))
+const bargainMode = computed(() => !!props.bargaining && firstSubmit.value)
+const stateLabel = computed(() => (firstSubmit.value && props.guaranteeNo ? '保證單中' : bargainMode.value ? '只能上保證單' : firstSubmit.value && !props.canSubmit ? '條件未齊' : LABEL[props.state][0]))
+const tone = computed(() => (firstSubmit.value && (props.guaranteeNo || !props.canSubmit) ? 'amber' : LABEL[props.state][1]))
 /** 可以填理由、按送審的狀態 */
 const editable = computed(() => props.canAct && ['ready', 'returned', 'retry-ready', 'retry-returned'].includes(props.state))
 const showRoute = computed(() => !!props.approval && ['pending', 'retry-pending', 'approved'].includes(props.state))
@@ -97,9 +112,16 @@ const needReason = computed(() => props.blockers.some((b) => b.includes('送審�
           </template>
           <template v-else-if="state === 'draft'">
             <el-button type="primary" @click="emit('open-quote')">繼續編輯 v{{ quoteVersion }}</el-button>
+            <el-button v-if="canAct" disabled title="客戶回簽後才能上保證單">上保證單</el-button>
           </template>
           <template v-else-if="editable">
-            <el-button type="primary" :disabled="!canSubmit" @click="emit('submit')">{{ submitLabel }}</el-button>
+            <template v-if="!firstSubmit || canSubmit">
+              <el-button type="primary" :disabled="!canSubmit" @click="emit('submit')">{{ submitLabel }}</el-button>
+              <el-button v-if="firstSubmit && guaranteeNo" :disabled="!canOpenOrder" @click="emit('open-order', guaranteeNo)">開啟保證單 {{ guaranteeNo }}</el-button>
+              <el-button v-else-if="firstSubmit && canGuarantee" @click="emit('guarantee')">上保證單</el-button>
+            </template>
+            <el-button v-else-if="guaranteeNo" type="primary" :disabled="!canOpenOrder" @click="emit('open-order', guaranteeNo)">開啟保證單 {{ guaranteeNo }}</el-button>
+            <el-button v-else type="primary" :disabled="!canGuarantee" @click="emit('guarantee')">上保證單</el-button>
             <el-button text @click="emit('open-quote')">前往報價單</el-button>
           </template>
           <template v-else-if="showRoute && approval">

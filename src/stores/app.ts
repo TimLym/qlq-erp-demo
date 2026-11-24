@@ -733,7 +733,8 @@ export const useAppStore = defineStore('app', () => {
     const ymd = new Date().toISOString().slice(0, 10)
     l.delivered = (l.delivered ?? 0) + qty
     l.deliveredAt = ymd
-    if (proof?.trim()) l.deliveryProof = proof.trim()
+    l.deliveryProof = proof?.trim() || undefined
+    l.deliveries = [...(l.deliveries ?? []), { qty, at: ymd, proof: proof?.trim() || undefined }]
     if (po.lines.every((x) => (x.route === '直送' ? (x.delivered ?? 0) >= x.qty : (x.received ?? 0) >= x.qty))) {
       po.status = '已到貨'
       po.receivedAt = ymd
@@ -1243,7 +1244,8 @@ export const useAppStore = defineStore('app', () => {
    * 保證單（草案）：客戶已回簽，但還要議價、要先預下單或還沒正式合約，先開保證單（PRE-…），不計業績、可派工、不請款不出貨；
    * 議價完照常上單送審，最後一關核准時轉正式 SO。暫不需簽核，待客戶確認。
    */
-  function createGuarantee(d: Deal, reason: GuaranteeReason, note: string) {
+  /* 保證單：原因可多選；報價版本有「議價中」的採購項次時自動帶「廠商議價中」並記下項次 */
+  function createGuarantee(d: Deal, picked: GuaranteeReason[], note: string) {
     if (orders.some((o) => o.dealId === d.id && !o.voidedAt)) return undefined
     const q = quotes.filter((x) => x.dealId === d.id && x.status === '報價回簽').sort((a, b) => b.version - a.version)[0]
     if (!q) return undefined
@@ -1252,15 +1254,19 @@ export const useAppStore = defineStore('app', () => {
     const pre = `PRE-${ymd.slice(0, 4)}-${ymd.slice(5, 7)}${ymd.slice(8, 10)}-${String(orders.filter((o) => o.guaranteeNo).length + 1).padStart(3, '0')}`
     const amount = quoteTotal(q)
     const cost = q.lines.reduce((n, l) => n + (l.unitCost ?? 0) * l.qty, 0)
+    const bargain = q.lines.filter((l) => l.vendor !== '自有工程' && l.bargaining && !l.vendorQuoteFile && l.qty - Math.min(l.stockQty ?? 0, l.qty) > 0).map((l) => `${l.intSku} ${l.extName}`.trim())
+    const reasons: GuaranteeReason[] = [...new Set<GuaranteeReason>([...(bargain.length ? (['廠商議價中'] as GuaranteeReason[]) : []), ...picked.filter((r) => r !== '廠商議價中')])]
+    if (!reasons.length) return undefined
+    const reason = reasons.join('、')
     const g: Order = {
-      id: `o-${now.getTime()}`, soNo: pre, guaranteeNo: pre, phase: '保證單', guaranteeReason: reason,
+      id: `o-${now.getTime()}`, soNo: pre, guaranteeNo: pre, phase: '保證單', guaranteeReasons: reasons, bargainLines: bargain.length ? bargain : undefined,
       dealId: d.id, dealNo: d.dealNo, customer: d.customer, product: d.product, owner: d.owner,
       amount, taxTotal: quoteTaxTotal(q), cost, quoteId: q.id,
       milestones: (q.milestones ?? milestonesFromTemplate('once', amount)).map((m) => ({ ...m })),
       licenses: [], lines: orderLinesFromQuote(q),
     }
     orders.unshift(g)
-    logOrder(g, '合約', `客戶回簽 v${q.version}，因「${reason}」轉保證單 ${pre}${note.trim() ? `：${note.trim()}` : ''}`)
+    logOrder(g, '合約', `客戶回簽 v${q.version}，因「${reason}」轉保證單 ${pre}${bargain.length ? `（議價中：${bargain.join('、')}）` : ''}${note.trim() ? `：${note.trim()}` : ''}`)
     comments.value.push({ id: `c-${now.getTime()}`, dealId: d.id, author: currentUser.value.name, role: currentUser.value.role, at: now.toISOString(), text: `轉保證單 ${pre}（${reason}）` })
     d.updatedAt = now.toISOString()
     notifications.value.unshift({ id: `n-${now.getTime()}-pre`, kind: '系統', text: `${currentUser.value.name} 將 ${d.customer} ${d.product} 轉保證單 ${pre}（${reason}）`, at: now.toISOString(), read: false, forRoles: ['業務主管', '執行長'] })

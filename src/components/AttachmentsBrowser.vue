@@ -36,7 +36,7 @@ const typeTag: Record<AttachmentType, string> = { 客戶回簽: 'teal', 廠商�
 </script>
 
 <template>
-  <div class="toolbar">
+  <div class="toolbar chips">
     <button type="button" class="chip" :class="{ on: type === '' }" @click="type = ''">全部<span class="count">{{ attachments.filter((a) => !a.voided).length }}</span></button>
     <button v-for="t in types" :key="t" type="button" class="chip" :class="{ on: type === t }" @click="type = t">{{ t }}<span class="count">{{ countOf(t) }}</span></button>
     <span class="spacer"></span>
@@ -73,25 +73,7 @@ const typeTag: Record<AttachmentType, string> = { 客戶回簽: 'teal', 廠商�
   margin-bottom: 12px;
 }
 
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
 
-.chip.on {
-  border-color: var(--teal);
-  background: var(--teal-soft);
-  color: var(--teal-ink);
-}
 
 .spacer {
   flex: 1;

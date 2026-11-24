@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Upload } from '@element-plus/icons-vue'
-import { deals, orders, isGuarantee, type PurchaseOrder } from '../mock/data'
+import { deals, orders, isGuarantee, guaranteeReasonText, type PurchaseOrder } from '../mock/data'
 import { money } from '../utils/format'
 import { useJump } from '../composables/useJump'
 
@@ -30,7 +30,7 @@ const path = computed<PathNode[]>(() => {
   const so = po.soNo.startsWith('SO-') ? orders.find((o) => o.soNo === po.soNo) : undefined
   const list: PathNode[] = []
   if (d) list.push({ kind: '商機', no: d.dealNo, state: d.stage, done: true, jump: d.dealNo })
-  if (g && isGuarantee(g)) list.push({ kind: '保證單', no: g.soNo, state: g.voidedAt ? '已作廢' : g.guaranteeReason ?? '', done: true, jump: g.soNo })
+  if (g && isGuarantee(g)) list.push({ kind: '保證單', no: g.soNo, state: g.voidedAt ? '已作廢' : guaranteeReasonText(g), done: true, jump: g.soNo })
   else if (g?.guaranteeNo) list.push({ kind: '保證單', no: g.guaranteeNo, state: '已轉正式', done: true })
   list.push({ kind: po.preOrder ? 'PO（預下單）' : 'PO', no: po.poNo, state: po.status, done: po.status !== '待核准' })
   if (so) list.push({ kind: 'SO', no: so.soNo, state: '已關聯', done: true, jump: so.soNo })

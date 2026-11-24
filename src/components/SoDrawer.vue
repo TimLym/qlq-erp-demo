@@ -4,7 +4,7 @@ import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Upload, Paperclip } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { orderActualCost, orders, quotes, deals, customers, shipments, purchaseOrders, isOrderClosed, isGuarantee, milestoneProblems, milestoneTaxes, orderTaxTotal, withTax, TAX_RATE, type Order, type Quote, type Milestone, type Shipment, type License, expiryKinds } from '../mock/data'
+import { orderActualCost, orders, quotes, deals, customers, shipments, purchaseOrders, isOrderClosed, isGuarantee, milestoneProblems, milestoneTaxes, withTax, TAX_RATE, type Order, type Quote, type Milestone, type Shipment, type License, expiryKinds } from '../mock/data'
 import { useAppStore } from '../stores/app'
 import { money, pct, dateTime } from '../utils/format'
 import DealDrawer from './DealDrawer.vue'
@@ -20,7 +20,7 @@ import UploadDialog from './UploadDialog.vue'
 import BillingRequestDialog from './BillingRequestDialog.vue'
 import CollectNoticeDialog from './CollectNoticeDialog.vue'
 import AcceptDialog from './AcceptDialog.vue'
-import { supplyProgress, engProgress, canAccept, billingProgress, remainingToShip, pctText, deployTickets } from '../utils/execProgress'
+import { supplyProgress, canAccept, billingProgress, remainingToShip, pctText, deployTickets } from '../utils/execProgress'
 
 /*
  * 單張訂單的抽屜：header 說「哪一張、誰的、多少錢」；摘要四塊（供應商採購、工程、開票、收款進度）與三個動作（開票、收款、驗收）；
@@ -78,15 +78,13 @@ const deal = computed(() => (o.value ? deals.find((d) => d.id === o.value!.dealI
  */
 const today = new Date().toISOString().slice(0, 10)
 const supply = computed(() => (o.value ? supplyProgress(o.value) : null))
-const eng = computed(() => (o.value ? engProgress(o.value) : null))
 const acc = computed(() => (o.value ? canAccept(o.value) : { ok: false, reason: '' }))
 const bp = computed(() => (o.value ? billingProgress(o.value) : null))
 const msTax = computed(() => (o.value ? milestoneTaxes(o.value) : []))
 const billing = ref<{ order: Order; index?: number } | null>(null)
 const collecting = ref<Order | null>(null)
 const accepting = ref<Order | null>(null)
-const canRequest = computed(() => !!o.value && canOps.value && !isG.value && !voided.value && o.value.milestones.some((m) => m.status === '待請款'))
-const canCollect = computed(() => !!o.value && canOps.value && !isG.value && !voided.value && o.value.milestones.some((m) => m.status === '已開票'))
+const barW = (amt: number) => `${bp.value && bp.value.total ? Math.min(100, Math.round((amt / bp.value.total) * 100)) : 0}%`
 const pctCls = (v: number | null | undefined) => (v === null || v === undefined ? '' : v >= 1 ? 'done' : v > 0 ? 'part' : '')
 
 /* 保證單：不計業績、可派工；不請款、不出貨、不合約變更；議價完上單核准轉正式 SO */
@@ -220,6 +218,18 @@ function openDeal(id: string) {
   router.push({ path: '/sales/pipeline', query: { deal: id } })
   emit('close')
 }
+/* 交貨紀錄：公司倉出貨單與直送送達放同一張表，一列一筆交貨（簽收在出貨單那一列） */
+const deliveries = computed(() =>
+  [
+    ...orderShipments.value.map((sh) => ({ key: sh.id, no: sh.shipNo, content: sh.lines.map((l) => `${l.name} × ${l.qty}`).join('、'), at: sh.at, ship: sh as Shipment | undefined, proof: undefined as string | undefined })),
+    ...soPos.value.flatMap((p) =>
+      p.lines
+        .filter((l) => l.route === '直送' && (l.delivered ?? 0) > 0)
+        /* 分批送達一次一列；舊資料沒有逐次紀錄時以合計一列呈現 */
+        .flatMap((l) => (l.deliveries?.length ? l.deliveries : [{ qty: l.delivered ?? 0, at: l.deliveredAt ?? '', proof: l.deliveryProof }]).map((d, i) => ({ key: `${p.poNo}-${l.no}-${i}`, no: p.poNo, content: `${l.extName} × ${d.qty}`, at: d.at, ship: undefined as Shipment | undefined, proof: d.proof }))),
+    ),
+  ].sort((a, b) => b.at.localeCompare(a.at)),
+)
 /* 出貨單：開明細抽屜，不跳頁 */
 const shipDetail = ref<Shipment | null>(null)
 function openShipment(no: string) {
@@ -266,8 +276,8 @@ function saveEnd() {
   if (o.value) store.setContractEnd(o.value, endDraft.value ?? '')
   endEditing.value = false
 }
-const orderStatus = computed(() => (!o.value ? '' : voided.value ? '已作廢' : isG.value ? '保證單' : closed.value ? '結案' : o.value.changeQuoteId ? '合約變更中' : '執行中'))
-const statusCls = computed(() => (voided.value ? 'slate' : isG.value ? 'amber' : closed.value ? 'olive' : o.value?.changeQuoteId ? 'amber' : 'teal'))
+const orderStatus = computed(() => (!o.value ? '' : voided.value ? '已作廢' : isG.value ? '保證單' : closed.value ? '結案' : o.value.changeQuoteId ? '合約變更中' : o.value.acceptedAt ? `已驗收 ${o.value.acceptedAt}` : '執行中'))
+const statusCls = computed(() => (voided.value ? 'slate' : isG.value ? 'amber' : closed.value ? 'olive' : o.value?.changeQuoteId ? 'amber' : o.value?.acceptedAt ? 'olive' : 'teal'))
 function startChange() {
   const x = o.value
   if (!x) return
@@ -381,25 +391,20 @@ async function renewFromSo() {
             <span class="num">{{ o.soNo }}</span>
             <span class="tag" :class="statusCls">{{ orderStatus }}</span>
             <span v-if="isRenewal" class="tag slate">續約</span>
-            <span v-if="isG && o.guaranteeReason" class="tag amber">{{ o.guaranteeReason }}</span>
+            <span v-for="r in isG ? o.guaranteeReasons ?? [] : []" :key="r" class="tag amber" :title="r === '廠商議價中' && o.bargainLines ? `議價中：${o.bargainLines.join('、')}` : ''">{{ r }}</span>
             <span v-if="!isG && o.guaranteeNo" class="muted">原保證單 {{ o.guaranteeNo }}</span>
             <span v-if="showDealLink" class="muted">商機 <a v-if="canDealPage" class="link" @click="openDeal(o.dealId)">{{ o.dealNo }}</a><template v-else>{{ o.dealNo }}</template></span>
+            <span class="muted">業務 <b class="owner">{{ o.owner }}</b></span>
           </div>
           <h2>{{ o.customer }}</h2>
           <p class="muted">{{ o.product }}</p>
-          <div class="meta">
-            <span>業務 <b>{{ o.owner }}</b></span>
-            <template v-if="seeMoney">
-              <span>訂單金額 <b class="num">{{ money(o.amount) }}</b>（含稅 {{ money(orderTaxTotal(o)) }}）</span>
-              <span>毛利率 <b>{{ pct((o.amount - actualCost) / o.amount) }}</b></span>
-            </template>
-          </div>
         </div>
         <div class="head-actions">
           <template v-if="canOps && isG">
             <el-button v-if="!voided" @click="startVoid">作廢</el-button>
           </template>
           <template v-else-if="canOps">
+            <el-button v-if="!o.acceptedAt && !closed" type="primary" :disabled="!acc.ok" :title="acc.reason" @click="accepting = o">驗收</el-button>
             <template v-if="closed">
               <el-button v-if="renewalDeal" @click="openDeal(renewalDeal.id)">續約商機 {{ renewalDeal.dealNo }}</el-button>
               <el-button v-else @click="renewFromSo">續約</el-button>
@@ -414,37 +419,22 @@ async function renewFromSo() {
       <!-- 摘要：所有頁簽都看得到 -->
       <div class="summary" :class="{ done: closed }">
         <div v-if="supply && supply.ordered !== null" class="sum-block">
-          <span class="sum-label">供應商採購進度</span>
+          <span class="sum-label">執行進度</span>
           <div class="cps">
             <span class="cp" :class="pctCls(supply.ordered)">下單 {{ pctText(supply.ordered) }}</span>
             <span class="cp" :class="pctCls(supply.received)">進貨 {{ pctText(supply.received) }}</span>
-            <span v-if="supply.stocked !== null" class="cp" :class="pctCls(supply.stocked)" :title="`經公司倉 ${supply.stockedQty}/${supply.stockNeedQty}；直送的貨不入庫`">入庫 {{ pctText(supply.stocked) }}<small>（公司倉 {{ supply.stockedQty }}/{{ supply.stockNeedQty }}）</small></span>
+            <span v-if="supply.stocked !== null" class="cp" :class="pctCls(supply.stocked)">入庫 {{ pctText(supply.stocked) }}</span>
             <span class="cp" :class="pctCls(supply.delivered)" title="到客戶：公司倉的貨客戶簽收出貨單、直送的貨採購登記送達">出貨 {{ pctText(supply.delivered) }}</span>
             <span v-if="supply.pendingSign" class="cp wait">待簽收 {{ supply.pendingSign }}</span>
           </div>
         </div>
-        <div v-if="eng" class="sum-block">
-          <span class="sum-label">工程進度</span>
-          <div class="cps"><span class="cp" :class="pctCls(eng.pct)">{{ pctText(eng.pct) }}</span><span class="muted small">{{ eng.tickets.filter((t) => t.status === '已完成').length }}/{{ eng.tickets.length }} 張部署單</span></div>
-        </div>
-        <div v-if="seeMoney && !isG && bp" class="sum-block">
-          <span class="sum-label">開票進度（含稅）</span>
-          <div class="fin-line"><b class="num">{{ money(bp.invoiced) }}</b><span class="muted"> / {{ money(bp.total) }}</span><span class="cp" :class="pctCls(bp.invoicedPct)">{{ pct(bp.invoicedPct, 0) }}</span></div>
-          <span class="muted small">未開票 {{ money(bp.uninvoiced) }}　·　已開票 {{ bp.invCount }}/{{ bp.count }} 期</span>
-        </div>
-        <div v-if="seeMoney && !isG && bp" class="sum-block">
-          <span class="sum-label">收款進度（含稅）</span>
-          <div class="fin-line"><b class="num">{{ money(bp.paid) }}</b><span class="muted"> / {{ money(bp.total) }}</span><span class="cp" :class="pctCls(bp.paidPct)">{{ pct(bp.paidPct, 0) }}</span></div>
-          <span class="muted small">未收款 {{ money(bp.unpaid) }}　·　已收款 {{ bp.paidCount }}/{{ bp.count }} 期</span>
-        </div>
-        <div class="sum-block sum-end">
-          <span v-if="closed" class="mini-terminal">✓ 結案</span>
-          <span v-else-if="o.acceptedAt" class="mini-terminal">已驗收 {{ o.acceptedAt }}</span>
-          <span v-else-if="o.changeQuoteId" class="mini-terminal amber">合約變更中</span>
-          <div v-if="canOps && !isG && !voided" class="sum-acts">
-            <el-button size="small" :disabled="!canRequest" @click="billing = { order: o }">開票</el-button>
-            <el-button size="small" :disabled="!canCollect" @click="collecting = o">收款</el-button>
-            <el-button v-if="!o.acceptedAt" size="small" type="primary" :disabled="!acc.ok" :title="acc.reason" @click="accepting = o">驗收</el-button>
+        <div v-if="seeMoney && !isG && bp" class="sum-block fin">
+          <span class="sum-label">財務進度</span>
+          <div class="fin-bar"><span class="paid" :style="{ width: barW(bp.paid) }"></span><span class="inv" :style="{ width: barW(bp.invoiced - bp.paid) }"></span></div>
+          <div class="fin-nums">
+            <span>已收款 <b class="num">{{ money(bp.paid) }}</b></span>
+            <span>已開票未收 <b class="num">{{ money(bp.invoiced - bp.paid) }}</b></span>
+            <span class="un">未開票 <b class="num">{{ money(bp.uninvoiced) }}</b></span>
           </div>
         </div>
       </div>
@@ -551,64 +541,48 @@ async function renewFromSo() {
 
         <el-tab-pane v-if="showTab.delivery" label="交付與授權" name="delivery">
           <div class="section">
-            <h3 class="sub">逐項次交付</h3>
-            <table v-if="supply && supply.lines.length" class="plain-table inner">
-              <thead><tr><th>項次</th><th>品項</th><th>路線</th><th class="num">數量</th><th class="num">下單</th><th class="num">進貨</th><th class="num">入庫</th><th class="num">到客戶</th><th>PO</th></tr></thead>
-              <tbody>
-                <tr v-for="(l, i) in supply.lines" :key="i">
-                  <td class="id">{{ l.itemNo }}</td>
-                  <td>{{ l.name }}<div class="muted small">{{ l.intSku }}　·　{{ l.nature }}</div></td>
-                  <td><span class="tag" :class="l.direct === l.need ? 'amber' : l.direct ? 'slate' : 'teal'">{{ l.direct === l.need ? '直送客戶' : l.direct ? `公司倉 ${l.need - l.direct}／直送 ${l.direct}` : '公司倉' }}</span></td>
-                  <td class="num">{{ l.need }}</td>
-                  <td class="num">{{ l.ordered }}</td>
-                  <td class="num">{{ l.received }}</td>
-                  <td class="num">{{ l.stockNeed ? `${l.stocked}/${l.stockNeed}` : '—' }}</td>
-                  <td class="num"><b>{{ l.delivered }}</b><div v-if="l.pendingSign" class="muted small">待簽收 {{ l.pendingSign }}</div></td>
-                  <td class="id small">{{ l.poNos.join('、') || '—' }}</td>
-                </tr>
-              </tbody>
-            </table>
-            <p v-else class="muted small">沒有要交貨的項次（全部是自有工程）。</p>
             <h3 class="sub">採購單</h3>
             <table v-if="soPos.length" class="plain-table inner">
-              <thead><tr><th>PO</th><th>供應商</th><th>狀態</th><th>預計交期</th><th>原廠簽回</th></tr></thead>
+              <thead><tr><th>採購單（PO）</th><th>供應商</th><th>項次</th><th>狀態</th><th>預計交期</th></tr></thead>
               <tbody>
                 <tr v-for="p in soPos" :key="p.id" :class="{ 'click-row': canPoPage }" @click="canPoPage && router.push({ path: '/purchase/po', query: { po: p.poNo } })">
                   <td class="id">{{ p.poNo }}<span v-if="p.preOrder" class="tag amber">預下單</span></td>
                   <td>{{ p.vendor }}</td>
+                  <td>{{ p.lines.map((l) => `${l.extName} × ${l.qty}`).join('、') }}</td>
                   <td><span class="tag" :class="p.status === '待核准' ? 'amber' : p.status === '已到貨' ? 'olive' : 'teal'">{{ p.status }}</span></td>
                   <td class="id">{{ p.expectedAt ?? '—' }}</td>
-                  <td class="small">{{ p.signbackFile ? '已簽回' : '—' }}</td>
                 </tr>
               </tbody>
             </table>
             <p v-else class="muted small">尚無採購單。</p>
             <div class="sub-head">
-              <h3 class="sub">出貨與簽收</h3>
+              <h3 class="sub">交貨紀錄</h3>
               <div class="sub-acts">
                 <el-button v-if="canCreateShip" size="small" :disabled="!canShip" :title="shipHint" @click="creatingShipment = o">{{ orderShipments.length && remainingToShip(o) > 0 ? '出貨剩餘項次' : '建立出貨單' }}</el-button>
               </div>
             </div>
-            <table v-if="orderShipments.length" class="plain-table inner four">
-              <colgroup><col /><col class="c2" /><col class="c3" /><col class="c4" /></colgroup>
-              <thead><tr><th>內容</th><th>單號</th><th>日期</th><th></th></tr></thead>
+            <table v-if="deliveries.length" class="plain-table inner">
+              <thead><tr><th>單號</th><th>內容</th><th>日期</th><th>簽收／送達</th></tr></thead>
               <tbody>
-                <tr v-for="s in orderShipments" :key="s.id">
-                  <td>{{ s.lines.map((l) => `${l.name} × ${l.qty}`).join('、') }}</td>
-                  <td class="id"><a class="link" @click="shipDetail = s">{{ s.shipNo }}</a></td>
-                  <td class="id">{{ s.at }}</td>
+                <tr v-for="d in deliveries" :key="d.key">
+                  <td class="id"><a v-if="d.ship" class="link" @click="shipDetail = d.ship">{{ d.no }}</a><template v-else>{{ d.no }}</template></td>
+                  <td>{{ d.content }}</td>
+                  <td class="id">{{ d.at }}</td>
                   <td class="sign-cell">
-                    <div v-if="s.status === '已簽收'" class="sign-wrap">
-                      <a class="link file" :title="s.signFile" @click="signPreview = s">{{ s.signFile ?? '簽收檔' }}</a>
-                      <el-button v-if="canOps" text size="small" class="re-up" @click="resign = s">重新簽收</el-button>
-                    </div>
-                    <el-button v-else-if="canOps" size="small" type="primary" :disabled="!canSign" :title="signHint" @click="shipping = o">客戶簽收</el-button>
-                    <span v-else class="muted small">待簽收</span>
+                    <template v-if="d.ship">
+                      <div v-if="d.ship.status === '已簽收'" class="sign-wrap">
+                        <a class="link file" :title="d.ship.signFile" @click="signPreview = d.ship">{{ d.ship.signFile ?? '簽收檔' }}</a>
+                        <el-button v-if="canOps" text size="small" class="re-up" @click="resign = d.ship">重新簽收</el-button>
+                      </div>
+                      <el-button v-else-if="canOps" size="small" type="primary" :disabled="!canSign" :title="signHint" @click="shipping = o">客戶簽收</el-button>
+                      <span v-else class="muted small">待簽收</span>
+                    </template>
+                    <template v-else><span class="small">已送達</span><span v-if="d.proof" class="muted small">　{{ d.proof }}</span></template>
                   </td>
                 </tr>
               </tbody>
             </table>
-            <p v-else class="muted small">尚未建立出貨單。</p>
+            <p v-else class="muted small">還沒有交貨。公司倉的貨由採購建立出貨單、客戶簽收；直送的貨由採購在採購單登記送達。</p>
 
             <h3 class="sub">到期項目</h3>
             <table v-if="o.licenses.length" class="plain-table inner four">
@@ -810,19 +784,7 @@ async function renewFromSo() {
   font-size: 13px;
 }
 
-.meta {
-  display: flex;
-  gap: 20px;
-  flex-wrap: wrap;
-  margin-top: 10px;
-  font-size: 13px;
-  color: var(--muted);
-}
 
-.meta b {
-  color: var(--ink);
-  margin-left: 4px;
-}
 
 .head-actions {
   display: flex;
@@ -1157,31 +1119,14 @@ async function renewFromSo() {
   gap: 6px;
 }
 
-.sum-end {
-  margin-left: auto;
-  align-items: flex-end;
-}
 
-.sum-acts {
-  display: flex;
-  gap: 6px;
-}
 
-.fin-line {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  font-size: 14px;
-}
 
 .cp.part {
   border-color: var(--teal);
   color: var(--teal);
 }
 
-.cp small {
-  font-size: 11px;
-}
 
 .sum-label {
   color: var(--muted);

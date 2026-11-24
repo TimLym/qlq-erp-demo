@@ -348,7 +348,7 @@ export interface QuoteLine {
   /** 業務填寫的未稅單位成本（採購部分），尚未填則為 null */
   unitCost: number | null
   vendorQuoteFile?: string
-  /** 廠商還在議價：送審時和「已上傳報價單」二擇一，簽核畫面標出來讓採購知道 */
+  /** 廠商報價還在議價（還沒有廠商報價單）：有這種項次時不能正式上單，只能上保證單（原因自動帶「廠商議價中」） */
   bargaining?: boolean
   /** 這個項次有多少數量改用公司庫存（成本依品項參考成本，不是批次成本） */
   stockQty?: number
@@ -438,11 +438,11 @@ export function lineCost(l: QuoteLine): number {
 export const quoteCost = (q: Pick<Quote, 'lines'>) => q.lines.reduce((s, l) => s + lineCost(l), 0)
 
 /** 種子資料：一列同時是對外與內部項次，轉成兩層（示範一對多的版本另外手寫） */
-interface FlatLine { no: number; extName: string; vendorSku: string; intSku: string; qty: number; unitPrice: number; vendor: string; unitCost: number | null; vendorQuoteFile?: string; nature?: LineNature; months?: number }
+interface FlatLine { no: number; extName: string; vendorSku: string; intSku: string; qty: number; unitPrice: number; vendor: string; unitCost: number | null; vendorQuoteFile?: string; bargaining?: boolean; nature?: LineNature; months?: number }
 function flat(lines: FlatLine[]): Pick<Quote, 'items' | 'lines'> {
   return {
     items: lines.map((l) => ({ no: l.no, custSku: l.vendorSku === '-' ? '' : l.vendorSku, custName: l.extName, desc: '', qty: l.qty, unitPrice: l.unitPrice })),
-    lines: lines.map((l) => ({ no: l.no, itemNo: l.no, extName: l.extName, vendorSku: l.vendorSku, intSku: l.intSku, qty: l.qty, vendor: l.vendor, unitCost: l.unitCost, vendorQuoteFile: l.vendorQuoteFile, nature: l.nature, months: l.months })),
+    lines: lines.map((l) => ({ no: l.no, itemNo: l.no, extName: l.extName, vendorSku: l.vendorSku, intSku: l.intSku, qty: l.qty, vendor: l.vendor, unitCost: l.unitCost, vendorQuoteFile: l.vendorQuoteFile, bargaining: l.bargaining, nature: l.nature, months: l.months })),
   }
 }
 
@@ -550,7 +550,7 @@ export const quotes: Quote[] = reactive([
     id: 'q8-1', dealId: 'd8', version: 1, date: '2026-10-09', status: '報價回簽', signbackFile: '北辰物流資訊部-回簽-v1.pdf',
     ...flat([
       { no: 1, extName: '次世代防火牆 100F（SD-WAN 分點）', vendorSku: 'FG-100F', intSku: 'FTN-FG100F', qty: 6, unitPrice: 152_000, vendor: '原廠台灣總代理 A', unitCost: 138_000, vendorQuoteFile: 'A-Quote-20261001.pdf' },
-      { no: 2, extName: 'SD-WAN 授權 1 年', vendorSku: 'FC-10-F100F-SDW-12', intSku: 'FTN-SDW-100F-12', qty: 6, months: 12, unitPrice: 30_000, vendor: '原廠台灣總代理 A', unitCost: 25_000, vendorQuoteFile: 'A-Quote-20261001.pdf' },
+      { no: 2, extName: 'SD-WAN 授權 1 年', vendorSku: 'FC-10-F100F-SDW-12', intSku: 'FTN-SDW-100F-12', qty: 6, months: 12, unitPrice: 30_000, vendor: '原廠台灣總代理 A', unitCost: 25_000, bargaining: true },
       { no: 3, extName: '六分點安裝與 SD-WAN 設定', vendorSku: '-', intSku: 'SVC-INSTALL-L3', qty: 1, unitPrice: 58_000, vendor: '自有工程', unitCost: 45_000 },
     ]),
   },
@@ -682,7 +682,9 @@ export interface Order {
   engClosedAt?: string
   /** 保證單：客戶已回簽但還不能算業績（還要議價、要先預下單、還沒正式合約）；議價完上單核准才轉正式 SO（草案，待客戶確認） */
   phase?: '正式' | '保證單'
-  guaranteeReason?: GuaranteeReason
+  /** 保證單原因（可多個）；廠商議價中由內部項次自動帶，bargainLines 記是哪些項次 */
+  guaranteeReasons?: GuaranteeReason[]
+  bargainLines?: string[]
   /** 保證單編號（PRE-…）；轉正式 SO 後保留，追得到來源 */
   guaranteeNo?: string
   /** 保證單作廢 */
@@ -694,8 +696,10 @@ export interface Order {
   contractEndAt?: string
 }
 
-export type GuaranteeReason = '議價中' | '預下單' | '尚無正式合約'
-export const guaranteeReasons: GuaranteeReason[] = ['議價中', '預下單', '尚無正式合約']
+/* 1112 會議：回簽後還要議價（廠商或客戶）、預下單、客戶還沒正式簽 PO，都進保證單（毛利還不確定，不算業績） */
+export type GuaranteeReason = '廠商議價中' | '客戶議價中' | '預下單' | '尚無正式合約'
+export const guaranteeReasons: GuaranteeReason[] = ['廠商議價中', '客戶議價中', '預下單', '尚無正式合約']
+export const guaranteeReasonText = (o: Pick<Order, 'guaranteeReasons'>) => (o.guaranteeReasons ?? []).join('、')
 export const isGuarantee = (o: Pick<Order, 'phase'>) => o.phase === '保證單'
 
 /** SO 訂單明細：對外項次＋底下的內部項次，內容是成立當下的快照 */
@@ -874,23 +878,23 @@ export const orders: Order[] = reactive([
     ],
   },
   {
-    id: 'o6', soNo: 'PRE-2026-1010-001', guaranteeNo: 'PRE-2026-1010-001', phase: '保證單', guaranteeReason: '預下單',
+    id: 'o6', soNo: 'PRE-2026-1010-001', guaranteeNo: 'PRE-2026-1010-001', phase: '保證單', guaranteeReasons: ['廠商議價中', '預下單'], bargainLines: ['FTN-SDW-100F-12 SD-WAN 授權 1 年'],
     dealId: 'd8', dealNo: 'D-2026-0930-006', customer: '北辰物流', product: 'FortiGate 100F x6 SD-WAN',
     owner: '林雅婷', amount: 1_150_000, cost: 1_023_000, quoteId: 'q8-1',
     milestones: [{ label: '驗收後一次請款', amount: 1_150_000, status: '待請款', planInvoiceAt: '2026-12-20', planPayAt: '2027-01-19' }],
     licenses: [],
-    log: [{ at: '2026-10-10T10:00:00+08:00', by: '林雅婷', track: '合約', text: '客戶回簽 v1，因「預下單」轉保證單 PRE-2026-1010-001：原廠交期長，先向原廠下單鎖貨' }],
+    log: [{ at: '2026-10-10T10:00:00+08:00', by: '林雅婷', track: '合約', text: '客戶回簽 v1，因「廠商議價中、預下單」轉保證單 PRE-2026-1010-001（議價中：FTN-SDW-100F-12 SD-WAN 授權 1 年）：原廠交期長，先向原廠下單鎖貨；SD-WAN 授權原廠報價還在議價' }],
   },
   {
-    id: 'o7', soNo: 'PRE-2026-1022-002', guaranteeNo: 'PRE-2026-1022-002', phase: '保證單', guaranteeReason: '議價中',
+    id: 'o7', soNo: 'PRE-2026-1022-002', guaranteeNo: 'PRE-2026-1022-002', phase: '保證單', guaranteeReasons: ['客戶議價中'],
     dealId: 'd13', dealNo: 'D-2026-1015-003', customer: '國昌建設', product: '工地監控網段 FortiGate 60F x4',
     owner: '陳冠宇', amount: 210_000, cost: 174_000, quoteId: 'q13-1',
     milestones: [{ label: '驗收後一次請款', amount: 210_000, status: '待請款', planInvoiceAt: '2026-11-30', planPayAt: '2026-12-30' }],
     licenses: [],
-    log: [{ at: '2026-10-22T16:00:00+08:00', by: '陳冠宇', track: '合約', text: '客戶回簽 v1，因「議價中」轉保證單 PRE-2026-1022-002：客戶回簽後要求 60F 單價再降' }],
+    log: [{ at: '2026-10-22T16:00:00+08:00', by: '陳冠宇', track: '合約', text: '客戶回簽 v1，因「客戶議價中」轉保證單 PRE-2026-1022-002：客戶回簽後要求 60F 單價再降' }],
   },
   {
-    id: 'o8', soNo: 'PRE-2026-1025-003', guaranteeNo: 'PRE-2026-1025-003', phase: '保證單', guaranteeReason: '尚無正式合約',
+    id: 'o8', soNo: 'PRE-2026-1025-003', guaranteeNo: 'PRE-2026-1025-003', phase: '保證單', guaranteeReasons: ['尚無正式合約'],
     dealId: 'd14', dealNo: 'D-2026-1012-005', customer: '立德大學', product: 'Sophos XGS 4500 校園防火牆汰換',
     owner: '林雅婷', amount: 1_600_000, cost: 1_358_000, quoteId: 'q14-1',
     milestones: [{ label: '驗收後一次請款', amount: 1_600_000, status: '待請款', planInvoiceAt: '2027-01-15', planPayAt: '2027-03-15' }],
@@ -1122,6 +1126,8 @@ export interface PoLine {
   delivered?: number
   deliveredAt?: string
   deliveryProof?: string
+  /** 直送逐次紀錄：分批送達時每次一筆（數量、日期、送達證明） */
+  deliveries?: { qty: number; at: string; proof?: string }[]
   /** 到貨時分給哪張 SO 或公司庫存 */
   allocations?: { target: string; qty: number; at: string }[]
 }

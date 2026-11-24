@@ -5,7 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { AgGridVue } from 'ag-grid-vue3'
 import { themeQuartz, type ColDef, type GridApi, type GridReadyEvent, type RowClickedEvent } from 'ag-grid-community'
 import { Setting } from '@element-plus/icons-vue'
-import { deals, isOrderClosed, isGuarantee, orderTaxTotal, overduePay, type Order } from '../../mock/data'
+import { deals, isOrderClosed, isGuarantee, guaranteeReasonText, orderTaxTotal, overduePay, type Order } from '../../mock/data'
 import { useAppStore } from '../../stores/app'
 import { themes } from '../../theme'
 import { money, pct } from '../../utils/format'
@@ -15,7 +15,7 @@ import BillingRequestDialog from '../../components/BillingRequestDialog.vue'
 import CollectNoticeDialog from '../../components/CollectNoticeDialog.vue'
 import AcceptDialog from '../../components/AcceptDialog.vue'
 import { useJump } from '../../composables/useJump'
-import { CheckFilter } from '../../utils/checkFilter'
+import { CheckFilter, pickFilter, moneyBucket, MONEY_BUCKETS, marginBucket, MARGIN_BUCKETS, pctBucket, PCT_BUCKETS } from '../../utils/checkFilter'
 
 /*
  * 訂單列表（2026-11-17 規劃_訂單執行進度.md）：AG Grid，欄位可自訂、可存個人視圖。
@@ -114,7 +114,7 @@ function execRenderer(p: { data?: Order }) {
   const o = p.data
   if (!o) return ''
   if (o.voidedAt) return '<span class="tag slate">已作廢</span>'
-  if (isGuarantee(o)) return `<span class="tag amber">保證單 · ${esc(o.guaranteeReason ?? '')}</span>`
+  if (isGuarantee(o)) return `<span class="tag amber">保證單 · ${esc(guaranteeReasonText(o))}</span>`
   const s = supplyProgress(o)
   const e = engProgress(o)
   const step = (label: string, v: number | null) => (v === null ? '' : `<span class="cp${v >= 1 ? ' done' : v > 0 ? ' part' : ''}">${label} ${pctText(v)}</span>`)
@@ -171,22 +171,22 @@ const custHtml = (o: Order) => `<b>${esc(o.customer)}</b>${isRenewal(o) ? ' <spa
 
 const allColumnDefs = (): ColDef<Order>[] => [
   /* 組合欄（一欄兩行）與子欄（各自一欄）：欄位設定裡互斥，預設子欄「訂單編號」「客戶」 */
-  { colId: 'soCombo', headerName: '訂單／商機編號', width: 172, pinned: 'left', hide: true, valueGetter: (p) => p.data?.soNo, cellClass: 'num', getQuickFilterText: (p) => `${p.data?.soNo ?? ''} ${p.data?.dealNo ?? ''}`, cellRenderer: (p: { data?: Order }) => (p.data ? `${p.data.soNo}<div class="sub">${dealLink(p.data)}</div>` : '') },
-  { field: 'soNo', headerName: '訂單編號', width: 160, pinned: 'left', cellClass: 'num' },
-  { field: 'dealNo', headerName: '商機編號', width: 160, hide: true, cellClass: 'num', cellRenderer: (p: { data?: Order }) => (p.data ? dealLink(p.data) : '') },
-  { colId: 'custCombo', headerName: '客戶／需求摘要', flex: 1, minWidth: 280, hide: true, valueGetter: (p) => p.data?.customer, getQuickFilterText: (p) => `${p.data?.customer ?? ''} ${p.data?.product ?? ''}`, cellRenderer: (p: { data?: Order }) => (p.data ? `${custHtml(p.data)}<div class="sub ellipsis" title="${esc(p.data.product)}">${esc(p.data.product)}</div>` : '') },
-  { field: 'customer', headerName: '客戶', flex: 1, minWidth: 120, cellRenderer: (p: { data?: Order }) => (p.data ? custHtml(p.data) : '') },
-  { field: 'product', headerName: '需求摘要', width: 260, hide: true, tooltipField: 'product' },
-  { field: 'owner', headerName: '負責業務', width: 96 },
-  { field: 'amount', headerName: '訂單金額（未稅）', width: 128, type: 'rightAligned', filter: 'agNumberColumnFilter', cellRenderer: moneyCell((o) => o.amount) },
-  { colId: 'amountTax', headerName: '訂單金額（含稅）', width: 150, hide: true, type: 'rightAligned', filter: 'agNumberColumnFilter', valueGetter: (p) => (p.data ? orderTaxTotal(p.data) : 0), cellRenderer: moneyCell((o) => orderTaxTotal(o)) },
-  { colId: 'marginAmt', headerName: salesOnly.value ? '業務毛利金額' : '毛利金額', width: 132, hide: true, type: 'rightAligned', filter: 'agNumberColumnFilter', valueGetter: (p) => (p.data ? p.data.amount - p.data.cost : 0), cellRenderer: moneyCell((o) => o.amount - o.cost), tooltipValueGetter: (p) => (p.data ? marginTip(p.data) : '') },
-  { colId: 'margin', headerName: salesOnly.value ? '業務毛利率' : '毛利率', width: 96, type: 'rightAligned', filter: 'agNumberColumnFilter', valueGetter: (p) => (p.data ? marginOf(p.data) : 0), valueFormatter: (p) => pct(p.value), cellClass: 'num', tooltipValueGetter: (p) => (p.data ? marginTip(p.data) : '') },
+  { colId: 'soCombo', headerName: '訂單／商機編號', width: 172, pinned: 'left', hide: true, ...pickFilter<Order>((o) => o.soNo), valueGetter: (p) => p.data?.soNo, cellClass: 'num', getQuickFilterText: (p) => `${p.data?.soNo ?? ''} ${p.data?.dealNo ?? ''}`, cellRenderer: (p: { data?: Order }) => (p.data ? `${p.data.soNo}<div class="sub">${dealLink(p.data)}</div>` : '') },
+  { field: 'soNo', headerName: '訂單編號', width: 160, pinned: 'left', cellClass: 'num', ...pickFilter<Order>((o) => o.soNo) },
+  { field: 'dealNo', headerName: '商機編號', width: 160, hide: true, cellClass: 'num', ...pickFilter<Order>((o) => o.dealNo), cellRenderer: (p: { data?: Order }) => (p.data ? dealLink(p.data) : '') },
+  { colId: 'custCombo', headerName: '客戶／需求摘要', flex: 1, minWidth: 280, hide: true, ...pickFilter<Order>((o) => o.customer), valueGetter: (p) => p.data?.customer, getQuickFilterText: (p) => `${p.data?.customer ?? ''} ${p.data?.product ?? ''}`, cellRenderer: (p: { data?: Order }) => (p.data ? `${custHtml(p.data)}<div class="sub ellipsis" title="${esc(p.data.product)}">${esc(p.data.product)}</div>` : '') },
+  { field: 'customer', headerName: '客戶', flex: 1, minWidth: 120, ...pickFilter<Order>((o) => o.customer), cellRenderer: (p: { data?: Order }) => (p.data ? custHtml(p.data) : '') },
+  { field: 'product', headerName: '需求摘要', width: 260, hide: true, tooltipField: 'product', ...pickFilter<Order>((o) => o.product) },
+  { field: 'owner', headerName: '負責業務', width: 96, ...pickFilter<Order>((o) => o.owner) },
+  { field: 'amount', headerName: '訂單金額（未稅）', width: 128, cellClass: 'num ag-right-aligned-cell', ...pickFilter<Order>((o) => (isGuarantee(o) ? '保證單' : !store.canSeeOrderMoney(o) ? null : moneyBucket(o.amount)), [...MONEY_BUCKETS, '保證單']), cellRenderer: moneyCell((o) => o.amount) },
+  { colId: 'amountTax', headerName: '訂單金額（含稅）', width: 150, hide: true, cellClass: 'num ag-right-aligned-cell', ...pickFilter<Order>((o) => (isGuarantee(o) ? '保證單' : !store.canSeeOrderMoney(o) ? null : moneyBucket(orderTaxTotal(o))), [...MONEY_BUCKETS, '保證單']), valueGetter: (p) => (p.data ? orderTaxTotal(p.data) : 0), cellRenderer: moneyCell((o) => orderTaxTotal(o)) },
+  { colId: 'marginAmt', headerName: salesOnly.value ? '業務毛利金額' : '毛利金額', width: 132, hide: true, cellClass: 'num ag-right-aligned-cell', ...pickFilter<Order>((o) => (isGuarantee(o) ? '保證單' : !store.canSeeOrderMoney(o) ? null : o.amount - o.cost < 0 ? '虧損' : o.amount - o.cost < 100_000 ? '10 萬以下' : o.amount - o.cost < 300_000 ? '10–30 萬' : '30 萬以上'), ['虧損', '10 萬以下', '10–30 萬', '30 萬以上', '保證單']), valueGetter: (p) => (p.data ? p.data.amount - p.data.cost : 0), cellRenderer: moneyCell((o) => o.amount - o.cost), tooltipValueGetter: (p) => (p.data ? marginTip(p.data) : '') },
+  { colId: 'margin', headerName: salesOnly.value ? '業務毛利率' : '毛利率', width: 96, ...pickFilter<Order>((o) => (store.canSeeOrderMoney(o) ? marginBucket(marginOf(o)) : null), MARGIN_BUCKETS), valueGetter: (p) => (p.data ? marginOf(p.data) : 0), valueFormatter: (p) => pct(p.value), cellClass: 'num ag-right-aligned-cell', tooltipValueGetter: (p) => (p.data ? marginTip(p.data) : '') },
   { colId: 'exec', headerName: '執行進度', width: 280, sortable: false, cellRenderer: execRenderer, cellClass: 'cp-col', filter: CheckFilter, filterParams: { options: EXEC_OPTS, match: matchExec } },
-  { colId: 'toInvoice', headerName: '待開票筆數', width: 108, type: 'rightAligned', valueGetter: (p) => (p.data && !inactive(p.data) ? billingProgress(p.data).toInvoice : -1), cellRenderer: invRenderer, filter: CheckFilter, filterParams: { options: INV_OPTS, match: matchInv } },
-  { colId: 'invProgress', headerName: '開票進度（含稅）', width: 210, hide: true, filter: false, valueGetter: (p) => (p.data && !inactive(p.data) ? billingProgress(p.data).invoicedPct : -1), cellRenderer: progRenderer('inv') },
-  { colId: 'toCollect', headerName: '待收款筆數', width: 108, type: 'rightAligned', valueGetter: (p) => (p.data && !inactive(p.data) ? billingProgress(p.data).toCollect : -1), cellRenderer: colRenderer, filter: CheckFilter, filterParams: { options: COL_OPTS, match: matchCol } },
-  { colId: 'payProgress', headerName: '收款進度（含稅）', width: 210, hide: true, filter: false, valueGetter: (p) => (p.data && !inactive(p.data) ? billingProgress(p.data).paidPct : -1), cellRenderer: progRenderer('pay') },
+  { colId: 'toInvoice', headerName: '待開票筆數', width: 108, cellClass: 'ag-right-aligned-cell', valueGetter: (p) => (p.data && !inactive(p.data) ? billingProgress(p.data).toInvoice : -1), cellRenderer: invRenderer, filter: CheckFilter, filterParams: { options: INV_OPTS, match: matchInv } },
+  { colId: 'invProgress', headerName: '開票進度（含稅）', width: 210, hide: true, ...pickFilter<Order>((o) => (inactive(o) || !store.canSeeOrderMoney(o) ? null : pctBucket(billingProgress(o).invoicedPct)), PCT_BUCKETS), valueGetter: (p) => (p.data && !inactive(p.data) ? billingProgress(p.data).invoicedPct : -1), cellRenderer: progRenderer('inv') },
+  { colId: 'toCollect', headerName: '待收款筆數', width: 108, cellClass: 'ag-right-aligned-cell', valueGetter: (p) => (p.data && !inactive(p.data) ? billingProgress(p.data).toCollect : -1), cellRenderer: colRenderer, filter: CheckFilter, filterParams: { options: COL_OPTS, match: matchCol } },
+  { colId: 'payProgress', headerName: '收款進度（含稅）', width: 210, hide: true, ...pickFilter<Order>((o) => (inactive(o) || !store.canSeeOrderMoney(o) ? null : pctBucket(billingProgress(o).paidPct)), PCT_BUCKETS), valueGetter: (p) => (p.data && !inactive(p.data) ? billingProgress(p.data).paidPct : -1), cellRenderer: progRenderer('pay') },
   { colId: 'actions', headerName: '動作', width: 176, filter: false, sortable: false, cellRenderer: actRenderer },
 ]
 /* 金額類欄位：工程角色直接不給（欄位設定也看不到），切換示範身分時重建 */
@@ -206,7 +206,8 @@ const colTree = computed(() => {
     .filter((id) => !childIds.has(id))
     .map((id) => ({ id, label: label(id), children: (COMBOS.find((g) => g.id === id)?.children ?? []).map((x) => ({ id: x, label: label(x) })) }))
 })
-const defaultColDef: ColDef = { sortable: true, filter: true, resizable: true }
+/* 篩選一律是勾選式（每欄自己指定），沒指定的欄不給篩選 */
+const defaultColDef: ColDef = { sortable: true, filter: false, resizable: true }
 const quick = ref('')
 const api = shallowRef<GridApi<Order> | null>(null)
 function onReady(e: GridReadyEvent<Order>) {
