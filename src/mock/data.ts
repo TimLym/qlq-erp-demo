@@ -1,4 +1,8 @@
 import { reactive } from 'vue'
+import { localToday } from '../utils/format'
+
+/** 全站的「今天」：一律用實際日期（台北時區） */
+export const TODAY = localToday()
 
 /* 採購主管、業務最高主管目前公司沒有人，簽核時由代理人簽（簽核進度設定的節點上指定） */
 export type Role = '業務' | '業務主管' | '業務最高主管' | '執行長' | '採購' | '採購主管' | '財務主管' | '會計' | '工程主管' | '工程師' | '系統管理員'
@@ -294,8 +298,15 @@ export const deals: Deal[] = reactive([
     product: 'Sophos Central 教育授權 800 端點',
   },
   {
+    id: 'd15', dealNo: 'D-2025-1105-002', customer: '北辰物流', customerDept: '資訊部', via: '直接交易', kind: '新購',
+    ownerId: 'u-chen', owner: '陳冠宇', dept: '北區業務', prob: 0.95, amount: 330_000, stage: 'SO已成立',
+    updatedAt: '2025-12-01T10:00:00+08:00', expectClose: '2025-12-01', nextAction: '已結案；2026-12 到期前續約',
+    needsEng: false, preOrder: false, prepay: false, quoteVersions: 1,
+    product: 'CrowdStrike Falcon Insight 150 端點 1 年',
+  },
+  {
     id: 'd12', dealNo: 'D-2026-1007-001', customer: '立德大學', customerDept: '計算機中心', via: '直接交易', kind: '授權',
-    renewalOfDealId: 'd11', renewalReason: '到期續簽', renewalItems: ['lic-o4-1'],
+    renewalOfDealId: 'd11', renewalReason: '到期續簽', renewalItems: ['dev-o4-1'],
     ownerId: 'u-lin', owner: '林雅婷', dept: '北區業務', prob: 0.1, amount: 450_000, stage: '報價階段',
     updatedAt: '2026-10-07T11:20:00+08:00', expectClose: '2027-05-15', nextAction: '原廠續約報價 2027-03 出，先確認端點數有沒有增加',
     needsEng: false, preOrder: false, prepay: false, quoteVersions: 0,
@@ -354,15 +365,11 @@ export interface QuoteLine {
   stockQty?: number
   /** 庫存夠卻堅持另行採購的理由，主管裁決 */
   insistReason?: string
-  /** 項次性質：硬體→出貨後產生保固；授權→出貨時登錄到期；維護合約／服務合約→SO 成立產生到期項目，驗收起算；單次服務（教育訓練、安裝）不產生到期項目 */
+  /** 項次性質（參考分類）：不產生到期項目。SO 有維護合約／服務合約項次但沒有合約時提醒業務建合約，建合約時帶入這些項次 */
   nature?: LineNature
-  /** 期間（月）：授權、維護合約、服務合約用 */
-  months?: number
 }
 
 export type LineNature = '硬體' | '授權' | '維護合約' | '服務合約' | '單次服務'
-/** 會產生到期項目的性質（單次服務不會） */
-export const hasExpiry = (n: LineNature) => n !== '單次服務'
 /** 沒填性質的舊資料用品名與料號推 */
 export function natureOf(l: Pick<QuoteLine, 'nature' | 'extName' | 'intSku'>): LineNature {
   if (l.nature) return l.nature
@@ -383,20 +390,23 @@ export function addMonths(ymd: string, months: number): string {
   d.setMonth(d.getMonth() + months)
   return d.toISOString().slice(0, 10)
 }
-/** 硬體保固月數（依料號，沒設定就 36） */
-export const warrantyMonths: Record<string, number> = reactive({ 'FTN-FG100F': 36, 'FTN-FG60F': 36, 'FTN-FG200F': 36, 'FTN-FS148F': 60, 'SPH-XGS2100': 36 })
-export const warrantyOf = (sku: string) => warrantyMonths[sku] ?? 36
-/** 到期類型：系統管理員維護；預設提醒天數可在個人設定覆寫 */
+/** 到期類型（照現行 ERP 三路：硬體保固、軟體授權、服務合約五類）：清單固定，系統管理員只改預設提醒天數；個人設定可覆寫 */
 export interface ExpiryKind {
   key: string
   label: string
   defaultRemindDays: number
 }
+export const CONTRACT_TYPES = ['硬體維護', '軟體支援', 'SLA', '顧問', '駐點'] as const
+export type ContractType = (typeof CONTRACT_TYPES)[number]
+export type ExpiryKey = '保固' | '授權' | ContractType
 export const expiryKinds: ExpiryKind[] = reactive([
-  { key: '授權', label: '授權', defaultRemindDays: 90 },
-  { key: '保固', label: '保固', defaultRemindDays: 60 },
-  { key: '維護合約', label: '維護合約', defaultRemindDays: 120 },
-  { key: '服務合約', label: '服務合約', defaultRemindDays: 120 },
+  { key: '保固', label: '硬體保固', defaultRemindDays: 60 },
+  { key: '授權', label: '軟體授權', defaultRemindDays: 90 },
+  { key: '硬體維護', label: '硬體維護', defaultRemindDays: 120 },
+  { key: '軟體支援', label: '軟體支援', defaultRemindDays: 120 },
+  { key: 'SLA', label: 'SLA', defaultRemindDays: 120 },
+  { key: '顧問', label: '顧問', defaultRemindDays: 90 },
+  { key: '駐點', label: '駐點', defaultRemindDays: 120 },
 ])
 
 export interface Quote {
@@ -438,11 +448,11 @@ export function lineCost(l: QuoteLine): number {
 export const quoteCost = (q: Pick<Quote, 'lines'>) => q.lines.reduce((s, l) => s + lineCost(l), 0)
 
 /** 種子資料：一列同時是對外與內部項次，轉成兩層（示範一對多的版本另外手寫） */
-interface FlatLine { no: number; extName: string; vendorSku: string; intSku: string; qty: number; unitPrice: number; vendor: string; unitCost: number | null; vendorQuoteFile?: string; bargaining?: boolean; nature?: LineNature; months?: number }
+interface FlatLine { no: number; extName: string; vendorSku: string; intSku: string; qty: number; unitPrice: number; vendor: string; unitCost: number | null; vendorQuoteFile?: string; bargaining?: boolean; nature?: LineNature }
 function flat(lines: FlatLine[]): Pick<Quote, 'items' | 'lines'> {
   return {
     items: lines.map((l) => ({ no: l.no, custSku: l.vendorSku === '-' ? '' : l.vendorSku, custName: l.extName, desc: '', qty: l.qty, unitPrice: l.unitPrice })),
-    lines: lines.map((l) => ({ no: l.no, itemNo: l.no, extName: l.extName, vendorSku: l.vendorSku, intSku: l.intSku, qty: l.qty, vendor: l.vendor, unitCost: l.unitCost, vendorQuoteFile: l.vendorQuoteFile, bargaining: l.bargaining, nature: l.nature, months: l.months })),
+    lines: lines.map((l) => ({ no: l.no, itemNo: l.no, extName: l.extName, vendorSku: l.vendorSku, intSku: l.intSku, qty: l.qty, vendor: l.vendor, unitCost: l.unitCost, vendorQuoteFile: l.vendorQuoteFile, bargaining: l.bargaining, nature: l.nature })),
   }
 }
 
@@ -469,7 +479,7 @@ export const quotes: Quote[] = reactive([
     lines: [
       { no: 1, itemNo: 1, extName: '次世代防火牆主機 200F', vendorSku: 'FG-200F', intSku: 'FTN-FG200F', qty: 2, vendor: '原廠台灣總代理 A', unitCost: 430_000, vendorQuoteFile: 'A-Quote-20260930.pdf' },
       { no: 2, itemNo: 1, extName: 'HA 線材與上架套件', vendorSku: 'SP-CABLE-HA', intSku: 'FTN-HA-KIT', qty: 2, vendor: '原廠台灣總代理 A', unitCost: 6_000, vendorQuoteFile: 'A-Quote-20260930.pdf' },
-      { no: 3, itemNo: 2, extName: 'UTP 威脅防護授權 3 年', vendorSku: 'FC-10-F200F-950-02-36', intSku: 'FTN-UTP-200F-36', qty: 2, months: 36, vendor: '原廠台灣總代理 A', unitCost: 530_000, vendorQuoteFile: 'A-Quote-20260930.pdf' },
+      { no: 3, itemNo: 2, extName: 'UTP 威脅防護授權 3 年', vendorSku: 'FC-10-F200F-950-02-36', intSku: 'FTN-UTP-200F-36', qty: 2, vendor: '原廠台灣總代理 A', unitCost: 530_000, vendorQuoteFile: 'A-Quote-20260930.pdf' },
       { no: 4, itemNo: 3, extName: '安裝建置與移轉服務', vendorSku: '-', intSku: 'SVC-INSTALL-L2', qty: 1, vendor: '自有工程', unitCost: 95_000 },
       { no: 5, itemNo: 4, extName: '核心交換器 48 埠 PoE', vendorSku: 'FS-148F-POE', intSku: 'FTN-FS148F', qty: 2, vendor: '通路商 B', unitCost: null },
     ],
@@ -478,7 +488,7 @@ export const quotes: Quote[] = reactive([
     id: 'q2-1', dealId: 'd2', version: 1, date: '2026-09-23', status: '報價回簽', submittedAt: '2026-09-23T10:00:00', signbackFile: '北辰物流-回簽-v1.pdf',
     ...flat([
       { no: 1, extName: '次世代防火牆 PA-440（HA 一組）', vendorSku: 'PAN-PA-440', intSku: 'PAN-PA440', qty: 2, unitPrice: 310_000, vendor: '原廠台灣總代理 C', unitCost: 300_000, vendorQuoteFile: 'C-Quote-20260920.pdf' },
-      { no: 2, extName: 'Threat Prevention 授權 1 年', vendorSku: 'PAN-PA-440-TP', intSku: 'PAN-TP-440-12', qty: 2, months: 12, unitPrice: 110_000, vendor: '原廠台灣總代理 C', unitCost: 108_000, vendorQuoteFile: 'C-Quote-20260920.pdf' },
+      { no: 2, extName: 'Threat Prevention 授權 1 年', vendorSku: 'PAN-PA-440-TP', intSku: 'PAN-TP-440-12', qty: 2, unitPrice: 110_000, vendor: '原廠台灣總代理 C', unitCost: 108_000, vendorQuoteFile: 'C-Quote-20260920.pdf' },
       { no: 3, extName: '安裝建置與政策移轉', vendorSku: '-', intSku: 'SVC-INSTALL-L1', qty: 1, unitPrice: 40_000, vendor: '自有工程', unitCost: 46_400 },
     ]),
   },
@@ -486,28 +496,28 @@ export const quotes: Quote[] = reactive([
     id: 'q2-2', dealId: 'd2', version: 2, date: '2026-10-07', status: '草稿', note: '合約變更：中間商要求再降 3%，主機與授權調價，等客戶回簽',
     ...flat([
       { no: 1, extName: '次世代防火牆 PA-440（HA 一組）', vendorSku: 'PAN-PA-440', intSku: 'PAN-PA440', qty: 2, unitPrice: 300_700, vendor: '原廠台灣總代理 C', unitCost: 300_000, vendorQuoteFile: 'C-Quote-20260920.pdf' },
-      { no: 2, extName: 'Threat Prevention 授權 1 年', vendorSku: 'PAN-PA-440-TP', intSku: 'PAN-TP-440-12', qty: 2, months: 12, unitPrice: 106_100, vendor: '原廠台灣總代理 C', unitCost: 108_000, vendorQuoteFile: 'C-Quote-20260920.pdf' },
+      { no: 2, extName: 'Threat Prevention 授權 1 年', vendorSku: 'PAN-PA-440-TP', intSku: 'PAN-TP-440-12', qty: 2, unitPrice: 106_100, vendor: '原廠台灣總代理 C', unitCost: 108_000, vendorQuoteFile: 'C-Quote-20260920.pdf' },
       { no: 3, extName: '安裝建置與政策移轉', vendorSku: '-', intSku: 'SVC-INSTALL-L1', qty: 1, unitPrice: 40_000, vendor: '自有工程', unitCost: 46_000 },
     ]),
   },
   {
     id: 'q4-1', dealId: 'd4', version: 1, date: '2026-09-30', status: '草稿',
     ...flat([
-      { no: 1, extName: 'CrowdStrike Falcon Insight EDR 授權 1 年', vendorSku: 'CS-FALCON-INSIGHT-1Y', intSku: 'CS-INSIGHT-12', qty: 1_500, months: 12, unitPrice: 2_200, vendor: '通路商 D', unitCost: null },
+      { no: 1, extName: 'CrowdStrike Falcon Insight EDR 授權 1 年', vendorSku: 'CS-FALCON-INSIGHT-1Y', intSku: 'CS-INSIGHT-12', qty: 1_500, unitPrice: 2_200, vendor: '通路商 D', unitCost: null },
       { no: 2, extName: '全校部署與教育訓練', vendorSku: '-', intSku: 'SVC-DEPLOY-L3', qty: 1, unitPrice: 600_000, vendor: '自有工程', unitCost: null },
     ]),
   },
   {
     id: 'q3-1', dealId: 'd3', version: 1, date: '2026-09-18', status: '報價回簽', submittedAt: '2026-10-05T09:40:00+08:00', signbackFile: '晴川商業銀行-回簽-v1.pdf',
     ...flat([
-      { no: 1, extName: 'FortiAnalyzer 300G 續約授權', vendorSku: 'FC-10-L0300-247-02-12', intSku: 'FTN-FAZ300G-RNW', qty: 1, months: 12, unitPrice: 720_000, vendor: '原廠台灣總代理 A', unitCost: 612_000, vendorQuoteFile: 'A-Quote-20260915.pdf' },
-      { no: 2, extName: '原廠 24x7 維護 1 年', vendorSku: 'FC-10-L0300-210-02-12', intSku: 'FTN-FAZ300G-247', qty: 1, months: 12, unitPrice: 600_000, vendor: '原廠台灣總代理 A', unitCost: 540_000, vendorQuoteFile: 'A-Quote-20260915.pdf' },
+      { no: 1, extName: 'FortiAnalyzer 300G 續約授權', vendorSku: 'FC-10-L0300-247-02-12', intSku: 'FTN-FAZ300G-RNW', qty: 1, unitPrice: 720_000, vendor: '原廠台灣總代理 A', unitCost: 612_000, vendorQuoteFile: 'A-Quote-20260915.pdf' },
+      { no: 2, extName: '原廠 24x7 維護 1 年', vendorSku: 'FC-10-L0300-210-02-12', intSku: 'FTN-FAZ300G-247', qty: 1, unitPrice: 600_000, vendor: '原廠台灣總代理 A', unitCost: 540_000, vendorQuoteFile: 'A-Quote-20260915.pdf' },
     ]),
   },
   {
     id: 'q7-1', dealId: 'd7', version: 1, date: '2026-09-20', status: '報價回簽', submittedAt: '2026-09-28T17:30:00+08:00', signbackFile: '台灣聯合租賃-回簽-v1.pdf',
     ...flat([
-      { no: 1, extName: 'Sophos XGS 2100 續約授權 2 年', vendorSku: 'XGS2100-RNW-24', intSku: 'SPH-XGS2100-RNW-24', qty: 1, months: 24, unitPrice: 640_000, vendor: '原廠台灣總代理 A', unitCost: 548_000, vendorQuoteFile: 'A-Quote-20260918.pdf' },
+      { no: 1, extName: 'Sophos XGS 2100 續約授權 2 年', vendorSku: 'XGS2100-RNW-24', intSku: 'SPH-XGS2100-RNW-24', qty: 1, unitPrice: 640_000, vendor: '原廠台灣總代理 A', unitCost: 548_000, vendorQuoteFile: 'A-Quote-20260918.pdf' },
     ]),
   },
   {
@@ -521,14 +531,20 @@ export const quotes: Quote[] = reactive([
     id: 'q10-1', dealId: 'd10', version: 1, date: '2026-07-02', status: '報價回簽', submittedAt: '2026-07-10T10:00:00+08:00', signbackFile: '國昌建設-回簽-v1.pdf',
     ...flat([
       { no: 1, extName: '次世代防火牆 100F', vendorSku: 'FG-100F', intSku: 'FTN-FG100F', qty: 2, unitPrice: 330_000, vendor: '原廠台灣總代理 A', unitCost: 276_000, vendorQuoteFile: 'A-Quote-20260630.pdf' },
-      { no: 2, extName: 'UTP 威脅防護授權 3 年', vendorSku: 'FC-10-F100F-950-02-36', intSku: 'FTN-UTP-100F-36', qty: 2, months: 36, unitPrice: 180_000, vendor: '原廠台灣總代理 A', unitCost: 156_000, vendorQuoteFile: 'A-Quote-20260630.pdf' },
+      { no: 2, extName: 'UTP 威脅防護授權 3 年', vendorSku: 'FC-10-F100F-950-02-36', intSku: 'FTN-UTP-100F-36', qty: 2, unitPrice: 180_000, vendor: '原廠台灣總代理 A', unitCost: 156_000, vendorQuoteFile: 'A-Quote-20260630.pdf' },
       { no: 3, extName: '安裝建置', vendorSku: '-', intSku: 'SVC-INSTALL-L2', qty: 1, unitPrice: 60_000, vendor: '自有工程', unitCost: 48_000 },
     ]),
   },
   {
     id: 'q11-1', dealId: 'd11', version: 1, date: '2026-04-28', status: '報價回簽', submittedAt: '2026-04-28T10:00:00', signbackFile: '立德大學-回簽-v1.pdf',
     ...flat([
-      { no: 1, extName: 'Sophos Central 教育授權 800 端點 1 年', vendorSku: 'SC-EDU-800', intSku: 'SPH-SC-EDU-800', qty: 1, months: 12, unitPrice: 480_000, vendor: '通路商 B', unitCost: 420_000, vendorQuoteFile: 'B-Quote-20260425.pdf' },
+      { no: 1, extName: 'Sophos Central 教育授權 800 端點 1 年', vendorSku: 'SC-EDU-800', intSku: 'SPH-SC-EDU-800', qty: 1, unitPrice: 480_000, vendor: '通路商 B', unitCost: 420_000, vendorQuoteFile: 'B-Quote-20260425.pdf' },
+    ]),
+  },
+  {
+    id: 'q15-1', dealId: 'd15', version: 1, date: '2025-11-20', status: '報價回簽', submittedAt: '2025-11-20T10:00:00', signbackFile: '北辰物流-回簽-v1.pdf',
+    ...flat([
+      { no: 1, extName: 'CrowdStrike Falcon Insight EDR 授權 150 端點 1 年', vendorSku: 'CS-FALCON-INSIGHT-1Y', intSku: 'CS-INSIGHT-12', qty: 1, unitPrice: 330_000, vendor: '通路商 D', unitCost: 285_000, vendorQuoteFile: 'D-Quote-20251118.pdf' },
     ]),
   },
   {
@@ -540,7 +556,7 @@ export const quotes: Quote[] = reactive([
       { no: 3, custSku: 'FAP-231F', custName: '無線基地台 FortiAP 231F', desc: '護理站與病房走廊', qty: 10, unitPrice: 18_000 },
     ],
     lines: [
-      { no: 1, itemNo: 1, extName: 'FortiNAC 端點授權 500 點', vendorSku: 'FC-10-FNAC-500', intSku: 'FTN-FNAC-500', qty: 1, months: 12, nature: '授權', vendor: '原廠台灣總代理 A', unitCost: null },
+      { no: 1, itemNo: 1, extName: 'FortiNAC 端點授權 500 點', vendorSku: 'FC-10-FNAC-500', intSku: 'FTN-FNAC-500', qty: 1, nature: '授權', vendor: '原廠台灣總代理 A', unitCost: null },
       { no: 2, itemNo: 2, extName: '安裝建置與移轉服務', vendorSku: '-', intSku: 'SVC-INSTALL-L2', qty: 1, nature: '單次服務', vendor: '自有工程', unitCost: 95_000 },
       { no: 3, itemNo: 3, extName: 'FortiAP 231F', vendorSku: 'FAP-231F-T', intSku: 'FTN-FAP231F', qty: 6, vendor: '原廠台灣總代理 A', unitCost: 14_000 },
       { no: 4, itemNo: 3, extName: 'FortiAP 231F', vendorSku: 'FAP-231F-T', intSku: 'FTN-FAP231F', qty: 4, vendor: '通路商 B', unitCost: 13_200 },
@@ -550,7 +566,7 @@ export const quotes: Quote[] = reactive([
     id: 'q8-1', dealId: 'd8', version: 1, date: '2026-10-09', status: '報價回簽', signbackFile: '北辰物流資訊部-回簽-v1.pdf',
     ...flat([
       { no: 1, extName: '次世代防火牆 100F（SD-WAN 分點）', vendorSku: 'FG-100F', intSku: 'FTN-FG100F', qty: 6, unitPrice: 152_000, vendor: '原廠台灣總代理 A', unitCost: 138_000, vendorQuoteFile: 'A-Quote-20261001.pdf' },
-      { no: 2, extName: 'SD-WAN 授權 1 年', vendorSku: 'FC-10-F100F-SDW-12', intSku: 'FTN-SDW-100F-12', qty: 6, months: 12, unitPrice: 30_000, vendor: '原廠台灣總代理 A', unitCost: 25_000, bargaining: true },
+      { no: 2, extName: 'SD-WAN 授權 1 年', vendorSku: 'FC-10-F100F-SDW-12', intSku: 'FTN-SDW-100F-12', qty: 6, unitPrice: 30_000, vendor: '原廠台灣總代理 A', unitCost: 25_000, bargaining: true },
       { no: 3, extName: '六分點安裝與 SD-WAN 設定', vendorSku: '-', intSku: 'SVC-INSTALL-L3', qty: 1, unitPrice: 58_000, vendor: '自有工程', unitCost: 45_000 },
     ]),
   },
@@ -565,7 +581,7 @@ export const quotes: Quote[] = reactive([
     id: 'q14-1', dealId: 'd14', version: 1, date: '2026-10-24', status: '報價回簽', signbackFile: '立德大學計算機中心-回簽-v1.pdf',
     ...flat([
       { no: 1, extName: 'Sophos XGS 4500 防火牆', vendorSku: 'XGS4500', intSku: 'SPH-XGS4500', qty: 1, unitPrice: 1_280_000, vendor: '通路商 B', unitCost: 1_090_000, vendorQuoteFile: 'B-Quote-20261023.pdf' },
-      { no: 2, extName: 'Xstream Protection 授權 1 年', vendorSku: 'XGS4500-XP-12', intSku: 'SPH-XGS4500-XP-12', qty: 1, months: 12, unitPrice: 320_000, vendor: '通路商 B', unitCost: 268_000, vendorQuoteFile: 'B-Quote-20261023.pdf' },
+      { no: 2, extName: 'Xstream Protection 授權 1 年', vendorSku: 'XGS4500-XP-12', intSku: 'SPH-XGS4500-XP-12', qty: 1, unitPrice: 320_000, vendor: '通路商 B', unitCost: 268_000, vendorQuoteFile: 'B-Quote-20261023.pdf' },
     ]),
   },
 ])
@@ -662,7 +678,7 @@ export interface Order {
   owner: string
   amount: number
   cost: number
-  /** 整案驗收：貨都到客戶、工程 100% 後由業務按，附客戶驗收單；保固、維護、服務合約從驗收日起算 */
+  /** 整案驗收：貨都到客戶、工程 100% 後由業務按，附客戶驗收單（不回寫到期日：保固、授權由工程師登錄，合約起訖在合約上填） */
   acceptedAt?: string
   acceptFile?: string
   acceptedBy?: string
@@ -673,7 +689,6 @@ export interface Order {
   /** PO 核准後寫回的實際成本（PO 金額合計加自有工程），與送審時的預估成本並列 */
   actualCost?: number
   milestones: Milestone[]
-  licenses: License[]
   /** 流程紀錄：執行階段、財務階段、合約變更每走一步寫一筆（新的在前） */
   log?: OrderLog[]
   /** 訂單明細：SO 成立（與合約變更核准）時從核准版報價單快照，之後報價版本再變也不影響 */
@@ -711,7 +726,7 @@ export interface OrderLine {
   qty: number
   /** 未稅單價 */
   unitPrice: number
-  internal: { no: number; intSku: string; name: string; vendorSku: string; qty: number; unitCost: number | null; vendor: string; nature: LineNature; months?: number; stockQty?: number }[]
+  internal: { no: number; intSku: string; name: string; vendorSku: string; qty: number; unitCost: number | null; vendor: string; nature: LineNature; stockQty?: number }[]
 }
 
 /* ---------- 財務：含稅金額（各期含稅換算，對齊以含稅為準；開票、收款進度見 utils/execProgress.ts） ---------- */
@@ -792,24 +807,67 @@ export function orderLinesFromQuote(q: Pick<Quote, 'items' | 'lines'>): OrderLin
     unitPrice: i.unitPrice,
     internal: q.lines
       .filter((l) => l.itemNo === i.no)
-      .map((l) => ({ no: l.no, intSku: l.intSku, name: l.extName, vendorSku: l.vendorSku, qty: l.qty, unitCost: l.unitCost, vendor: l.vendor, nature: natureOf(l), months: l.months, stockQty: l.stockQty })),
+      .map((l) => ({ no: l.no, intSku: l.intSku, name: l.extName, vendorSku: l.vendorSku, qty: l.qty, unitCost: l.unitCost, vendor: l.vendor, nature: natureOf(l), stockQty: l.stockQty })),
   }))
 }
 
-/** 到期項目：授權（出貨時登錄）、保固（出貨自動算，驗收起算）、維護／服務合約（SO 成立產生，驗收起算）；序號不記 */
-/** 到期日是正式日期（未起算的授權是「—」） */
-export const hasExpiryDate = (l: Pick<License, 'expires'>) => /^\d{4}-\d{2}-\d{2}$/.test(l.expires)
-export interface License {
+/*
+ * 設備（照現行 ERP 的 Asset）：勾了「出貨後需工程師登錄」的料號送達客戶後產生，工程師登錄序號／授權金鑰＋到期日。
+ * 硬體一台一筆（序號＋保固到期）；授權一份一筆（金鑰＋授權到期，數量照出貨數）。到期日只由工程師填，不自動算。
+ */
+export interface Device {
   id: string
-  kind: string
+  orderId: string
+  soNo: string
+  customer: string
   sku: string
   name: string
+  kind: '硬體' | '授權'
   qty: number
-  /** 起日；還沒驗收的保固／維護／服務合約先空著，驗收時補上並重算到期日 */
-  start?: string
-  /** 期間（月），驗收時重算到期日用 */
-  months?: number
-  expires: string
+  /** 送達客戶日：出貨單簽收日或直送登記送達日 */
+  deliveredAt: string
+  /** 出貨單號或 PO 號 */
+  source: string
+  serial?: string
+  licenseKey?: string
+  /** 授權裝在哪一台（選填，設備序號） */
+  linkedSerial?: string
+  expires?: string
+  registeredAt?: string
+  registeredBy?: string
+  /** 業務已通知客戶授權快到期（首頁待辦的到期項目按「已通知客戶」）；到期日更新後清掉 */
+  customerNotifiedAt?: string
+  customerNotifiedBy?: string
+  customerNotifyNote?: string
+}
+/** 送達超過幾天還沒登錄就催（照現行預設 7 天） */
+export const REG_CHASE_DAYS = 7
+/** 金鑰遮罩：只露後四碼 */
+export const maskKey = (k?: string) => (k ? `••••${k.replace(/[^A-Za-z0-9]/g, '').slice(-4)}` : '')
+
+/* 服務合約（照現行 ERP 的合約管理）：業務另建、可關聯 SO；草稿 →（啟用）生效 → 終止。迄日過了只顯示已到期，不自動改狀態 */
+export interface ServiceContract {
+  id: string
+  contractNo: string
+  type: ContractType
+  customer: string
+  orderId?: string
+  soNo?: string
+  ownerId: string
+  owner: string
+  start: string
+  end: string
+  /** 未稅金額 */
+  amount: number
+  file?: string
+  /** 從 SO 帶入的項次（維護合約／服務合約性質），可改 */
+  lines: { name: string; amount: number }[]
+  status: '草稿' | '生效' | '已終止'
+  terminateReason?: string
+  note?: string
+  createdAt: string
+  activatedAt?: string
+  terminatedAt?: string
 }
 
 export interface OrderLog {
@@ -824,8 +882,8 @@ export const orders: Order[] = reactive([
     id: 'o1', soNo: 'SO-2026-0929-012', dealId: 'd7', dealNo: 'D-2026-0820-001', customer: '台灣聯合租賃', product: 'Sophos XGS 2100 續約 2 年',
     owner: '林雅婷', amount: 640_000, cost: 548_000, actualCost: 548_000, quoteId: 'q7-1',
     milestones: [{ label: '授權交付後一次請款', amount: 640_000, status: '待請款', planInvoiceAt: '2026-10-25', planPayAt: '2026-11-24' }],
-    licenses: [],
     log: [
+      { at: '2026-10-06T11:00:00+08:00', by: '劉欣怡', track: '執行', text: 'PO 2026-10-01-003 Sophos XGS 2100 續約授權 2 年 直送客戶 1（送達證明 原廠授權開通信.pdf）' },
       { at: '2026-10-03T10:20:00+08:00', by: '劉欣怡', track: '執行', text: 'PO 2026-10-01-003 核准（直送客戶）' },
       { at: '2026-09-29T11:00:00+08:00', by: '劉欣怡', track: '執行', text: '核准通過 SO 成立（事後追認）' },
     ],
@@ -835,12 +893,10 @@ export const orders: Order[] = reactive([
     owner: '陳冠宇', amount: 1_080_000, cost: 912_000, actualCost: 960_000, quoteId: 'q10-1',
     contractEndAt: '2029-09-05',
     milestones: [{ label: '到貨後 50%', amount: 540_000, status: '已開票', planInvoiceAt: '2026-08-20', planPayAt: '2026-09-20', requestedAt: '2026-08-20', invoiceNo: 'AB-10234567', invoicedAt: '2026-08-22' }, { label: '驗收後 50%', amount: 540_000, status: '待請款', planInvoiceAt: '2026-09-30', planPayAt: '2026-10-30' }],
-    licenses: [
-      { id: 'lic-o3-1', kind: '授權', sku: 'FTN-UTP-100F-36', name: 'UTP 威脅防護授權 3 年', qty: 2, start: '2026-09-05', months: 36, expires: '2029-09-05' },
-      { id: 'lic-o3-2', kind: '保固', sku: 'FTN-FG100F', name: 'FortiGate 100F 硬體保固', qty: 2, months: 36, expires: '2029-09-05' },
-    ],
     log: [
       { at: '2026-09-25T15:00:00+08:00', by: '蔡宗翰', track: '財務', text: '第 1 期「到貨後 50%」收款 540,000' },
+      { at: '2026-09-25T10:00:00+08:00', by: '黃彥霖', track: '執行', text: '出貨單 S-2026-0925-001 建立（UTP 授權）' },
+      { at: '2026-09-08T16:20:00+08:00', by: '陳冠宇', track: '執行', text: '出貨單 S-2026-0905-001 客戶簽收（紙本掃描上傳）' },
       { at: '2026-09-05T14:30:00+08:00', by: '黃彥霖', track: '執行', text: '出貨單 S-2026-0905-001 建立' },
       { at: '2026-08-22T10:10:00+08:00', by: '蔡宗翰', track: '財務', text: '第 1 期「到貨後 50%」開立發票 AB-10234567' },
       { at: '2026-08-20T09:40:00+08:00', by: '陳冠宇', track: '財務', text: '第 1 期「到貨後 50%」申請請款' },
@@ -854,7 +910,6 @@ export const orders: Order[] = reactive([
     owner: '林雅婷', amount: 480_000, cost: 420_000, actualCost: 420_000, quoteId: 'q11-1', engClosedAt: '2026-06-02', acceptedAt: '2026-06-02', acceptFile: '立德-驗收單.pdf', acceptedBy: '林雅婷',
     contractEndAt: '2027-05-26',
     milestones: [{ label: '一次請款', amount: 480_000, status: '已收款', planInvoiceAt: '2026-05-20', planPayAt: '2026-06-30', requestedAt: '2026-05-20', invoiceNo: 'AB-09876543', invoicedAt: '2026-05-22', paidAt: '2026-06-30' }],
-    licenses: [{ id: 'lic-o4-1', kind: '授權', sku: 'SPH-SC-EDU-800', name: 'Sophos Central 教育授權 800 端點 1 年', qty: 1, start: '2026-05-26', months: 12, expires: '2027-05-26' }],
     log: [
       { at: '2026-06-30T14:00:00+08:00', by: '蔡宗翰', track: '財務', text: '第 1 期「一次請款」收款 480,000，訂單結案' },
       { at: '2026-06-02T11:30:00+08:00', by: '林雅婷', track: '執行', text: '整案驗收（附客戶驗收單 立德-驗收單.pdf）' },
@@ -868,10 +923,26 @@ export const orders: Order[] = reactive([
     ],
   },
   {
+    id: 'o9', soNo: 'SO-2025-1201-005', dealId: 'd15', dealNo: 'D-2025-1105-002', customer: '北辰物流', product: 'CrowdStrike Falcon Insight 150 端點 1 年',
+    owner: '陳冠宇', amount: 330_000, cost: 285_000, actualCost: 285_000, quoteId: 'q15-1', engClosedAt: '2025-12-15', acceptedAt: '2025-12-15', acceptFile: '北辰-驗收單.pdf', acceptedBy: '陳冠宇',
+    contractEndAt: '2026-12-15',
+    milestones: [{ label: '一次請款', amount: 330_000, status: '已收款', planInvoiceAt: '2025-12-16', planPayAt: '2026-01-15', requestedAt: '2025-12-16', invoiceNo: 'AB-10234567', invoicedAt: '2025-12-17', paidAt: '2026-01-14' }],
+    log: [
+      { at: '2026-01-14T14:00:00+08:00', by: '蔡宗翰', track: '財務', text: '第 1 期「一次請款」收款 330,000，訂單結案' },
+      { at: '2025-12-17T10:00:00+08:00', by: '蔡宗翰', track: '財務', text: '第 1 期「一次請款」開立發票 AB-10234567' },
+      { at: '2025-12-16T15:10:00+08:00', by: '陳冠宇', track: '財務', text: '第 1 期「一次請款」申請請款' },
+      { at: '2025-12-15T11:30:00+08:00', by: '陳冠宇', track: '執行', text: '整案驗收（附客戶驗收單 北辰-驗收單.pdf）' },
+      { at: '2025-12-15T11:20:00+08:00', by: '陳冠宇', track: '執行', text: '出貨單 S-2025-1210-001 客戶簽收（紙本掃描上傳）' },
+      { at: '2025-12-10T09:30:00+08:00', by: '黃彥霖', track: '執行', text: '出貨單 S-2025-1210-001 建立' },
+      { at: '2025-12-08T10:00:00+08:00', by: '黃彥霖', track: '執行', text: 'PO 2025-12-02-001 到貨入庫，批次 B-2025-1208-01' },
+      { at: '2025-12-02T09:30:00+08:00', by: '劉欣怡', track: '執行', text: 'PO 2025-12-02-001 核准' },
+      { at: '2025-12-01T10:00:00+08:00', by: '劉欣怡', track: '執行', text: '核准通過 SO 成立' },
+    ],
+  },
+  {
     id: 'o5', soNo: 'SO-2026-1001-013', dealId: 'd2', dealNo: 'D-2026-0922-001', customer: '北辰物流', product: 'Palo Alto PA-440 x2 + Threat Prevention',
     owner: '陳冠宇', amount: 880_000, cost: 862_400, quoteId: 'q2-1', changeQuoteId: 'q2-2',
     milestones: [{ label: '驗收後一次請款', amount: 880_000, status: '待請款', planInvoiceAt: '2026-12-15', planPayAt: '2027-01-14' }],
-    licenses: [],
     log: [
       { at: '2026-10-07T09:30:00+08:00', by: '陳冠宇', track: '合約', text: '開始合約變更，自 v1 複製為 v2 草稿' },
       { at: '2026-10-01T10:00:00+08:00', by: '劉欣怡', track: '執行', text: '核准通過 SO 成立' },
@@ -882,7 +953,6 @@ export const orders: Order[] = reactive([
     dealId: 'd8', dealNo: 'D-2026-0930-006', customer: '北辰物流', product: 'FortiGate 100F x6 SD-WAN',
     owner: '林雅婷', amount: 1_150_000, cost: 1_023_000, quoteId: 'q8-1',
     milestones: [{ label: '驗收後一次請款', amount: 1_150_000, status: '待請款', planInvoiceAt: '2026-12-20', planPayAt: '2027-01-19' }],
-    licenses: [],
     log: [{ at: '2026-10-10T10:00:00+08:00', by: '林雅婷', track: '合約', text: '客戶回簽 v1，因「廠商議價中、預下單」轉保證單 PRE-2026-1010-001（議價中：FTN-SDW-100F-12 SD-WAN 授權 1 年）：原廠交期長，先向原廠下單鎖貨；SD-WAN 授權原廠報價還在議價' }],
   },
   {
@@ -890,7 +960,6 @@ export const orders: Order[] = reactive([
     dealId: 'd13', dealNo: 'D-2026-1015-003', customer: '國昌建設', product: '工地監控網段 FortiGate 60F x4',
     owner: '陳冠宇', amount: 210_000, cost: 174_000, quoteId: 'q13-1',
     milestones: [{ label: '驗收後一次請款', amount: 210_000, status: '待請款', planInvoiceAt: '2026-11-30', planPayAt: '2026-12-30' }],
-    licenses: [],
     log: [{ at: '2026-10-22T16:00:00+08:00', by: '陳冠宇', track: '合約', text: '客戶回簽 v1，因「客戶議價中」轉保證單 PRE-2026-1022-002：客戶回簽後要求 60F 單價再降' }],
   },
   {
@@ -898,7 +967,6 @@ export const orders: Order[] = reactive([
     dealId: 'd14', dealNo: 'D-2026-1012-005', customer: '立德大學', product: 'Sophos XGS 4500 校園防火牆汰換',
     owner: '林雅婷', amount: 1_600_000, cost: 1_358_000, quoteId: 'q14-1',
     milestones: [{ label: '驗收後一次請款', amount: 1_600_000, status: '待請款', planInvoiceAt: '2027-01-15', planPayAt: '2027-03-15' }],
-    licenses: [],
     log: [{ at: '2026-10-25T11:00:00+08:00', by: '林雅婷', track: '合約', text: '客戶回簽 v1，因「尚無正式合約」轉保證單 PRE-2026-1025-003：計算機中心先回簽，正式訂單由總務處開標後下單' }],
   },
 ])
@@ -944,15 +1012,15 @@ export interface Approval {
   steps?: ApprovalStep[]
   currentStep: number
   /** 已收回：送件人在第一關回應前自己收回 */
-  status: '待簽核' | '已核准' | '已退回' | '已收回'
+  status: '待簽核' | '已核准' | '已退回' | '已收回' | '已取消'
   postHoc?: boolean
   /** 送審時依簽核規則算出的審核標示（低毛利、成本異動…） */
   flags?: string[]
   reason?: string
   diff?: ApprovalDiff[]
-  /** 駁回＝回上一關重簽；退回＝整張作廢、送件人修改後重送；收回＝送件人在第一關回應前自己收回 */
+  /** 駁回＝回上一關重簽；退回＝整張作廢、送件人修改後重送；收回＝送件人在第一關回應前自己收回；取消＝被退回後送件人決定不再重送 */
   /** step：核准的是第幾關（駁回回上一關時同一人可重簽同一關）；userId：判斷是不是同一個人 */
-  history: { role: Role; name: string; userId?: string; step?: number; action: '送出' | '核准' | '駁回' | '退回' | '收回'; at: string; note?: string }[]
+  history: { role: Role; name: string; userId?: string; step?: number; action: '送出' | '核准' | '駁回' | '退回' | '收回' | '取消'; at: string; note?: string }[]
 }
 
 export const approvals: Approval[] = [
@@ -1082,7 +1150,7 @@ export const todos: Todo[] = [
   { id: 't8', kind: '回覆', title: '陳冠宇在崇光醫療案提及你：確認通路商 B 成本', refNo: 'D-2026-0914-003', forRoles: ['採購'], dealId: 'd1', createdAt: '2026-10-03T15:30:00+08:00' },
   { id: 't9', kind: '補件', title: '崇光醫療報價單第 4 項仍缺廠商報價單', refNo: 'D-2026-0914-003', forRoles: ['業務'], forUserIds: ['u-chen'], dealId: 'd1', route: '/sales/pipeline?deal=d1&tab=quotes', createdAt: '2026-10-03T16:00:00+08:00' },
   { id: 't10b', kind: '下單', title: '建立 PO：北辰物流 Palo Alto PA-440 x2 + Threat Prevention', refNo: 'SO-2026-1001-013', forRoles: ['採購'], route: '/purchase/po?so=SO-2026-1001-013', createdAt: '2026-10-01T10:05:00+08:00' },
-  { id: 't10', kind: '簽收', title: '國昌建設出貨單待客戶簽收', refNo: 'SO-2026-0712-004', due: '2026-10-10', forRoles: ['業務'], forUserIds: ['u-chen'], route: '/sales/orders', createdAt: '2026-09-26T09:00:00+08:00' },
+  { id: 't10', kind: '簽收', title: '國昌建設出貨單 S-2026-0925-001 待客戶簽收', refNo: 'SO-2026-0712-004', due: '2026-10-10', forRoles: ['業務'], forUserIds: ['u-chen'], route: '/sales/orders', createdAt: '2026-09-26T09:00:00+08:00' },
   { id: 't13', kind: '付款', title: '原廠台灣總代理 A 第一期款 10/15 到期', refNo: '2026-09-12-004', due: '2026-10-15', forRoles: ['會計', '財務主管'], createdAt: '2026-10-01T09:00:00+08:00' },
 ]
 
@@ -1170,7 +1238,7 @@ export const purchaseOrders: PurchaseOrder[] = reactive([
   {
     id: 'po2', poNo: '2026-10-01-003', vendor: '原廠台灣總代理 A', soNo: 'SO-2026-0929-012', customer: '台灣聯合租賃', dealId: 'd7', orderId: 'o1',
     amount: 548_000, terms: 'T/T 30 天', status: '已下單', createdAt: '2026-10-01', expectedAt: '2026-10-24', signbackFile: 'A-PO-2026-10-01-003-簽回.pdf',
-    lines: [{ no: 1, extName: 'Sophos XGS 2100 續約授權 2 年', intSku: 'SPH-XGS2100-RNW-24', vendorSku: 'XGS2100-RNW-24', qty: 1, unitCost: 548_000, route: '直送' }],
+    lines: [{ no: 1, extName: 'Sophos XGS 2100 續約授權 2 年', intSku: 'SPH-XGS2100-RNW-24', vendorSku: 'XGS2100-RNW-24', qty: 1, unitCost: 548_000, route: '直送', delivered: 1, deliveredAt: '2026-10-06', deliveryProof: '原廠授權開通信.pdf', deliveries: [{ qty: 1, at: '2026-10-06', proof: '原廠授權開通信.pdf' }] }],
   },
   {
     id: 'po3', poNo: '2026-09-12-004', vendor: '原廠台灣總代理 A', soNo: '預下單 D-2026-0930-006', customer: '北辰物流', dealId: 'd8',
@@ -1189,6 +1257,11 @@ export const purchaseOrders: PurchaseOrder[] = reactive([
     id: 'po5', poNo: '2026-05-16-002', vendor: '通路商 B', soNo: 'SO-2026-0515-001', customer: '立德大學', dealId: 'd11', orderId: 'o4',
     amount: 420_000, terms: '月結 30 天', status: '已到貨', createdAt: '2026-05-16', expectedAt: '2026-05-30', receivedAt: '2026-05-20', signbackFile: 'B-PO-2026-05-16-002-簽回.pdf',
     lines: [{ no: 1, extName: 'Sophos Central 教育授權 800 端點 1 年', intSku: 'SPH-SC-EDU-800', vendorSku: 'SC-EDU-800', qty: 1, unitCost: 420_000, received: 1, allocations: [{ target: 'SO-2026-0515-001', qty: 1, at: '2026-05-20' }] }],
+  },
+  {
+    id: 'po6', poNo: '2025-12-02-001', vendor: '通路商 D', soNo: 'SO-2025-1201-005', customer: '北辰物流', dealId: 'd15', orderId: 'o9',
+    amount: 285_000, terms: '月結 30 天', status: '已到貨', createdAt: '2025-12-02', expectedAt: '2025-12-12', receivedAt: '2025-12-08', signbackFile: 'D-PO-2025-12-02-001-簽回.pdf',
+    lines: [{ no: 1, extName: 'CrowdStrike Falcon Insight EDR 授權 150 端點 1 年', intSku: 'CS-INSIGHT-12', vendorSku: 'CS-FALCON-INSIGHT-1Y', qty: 1, unitCost: 285_000, received: 1, allocations: [{ target: 'SO-2025-1201-005', qty: 1, at: '2025-12-08' }] }],
   },
 ])
 
@@ -1300,8 +1373,34 @@ export interface Shipment {
   signFile?: string
 }
 export const shipments: Shipment[] = reactive([
-  { id: 'sh1', shipNo: 'S-2026-0905-001', soNo: 'SO-2026-0712-004', orderId: 'o3', customer: '國昌建設', at: '2026-09-05', by: '黃彥霖', lines: [{ sku: 'FTN-FG100F', name: 'FortiGate 100F', qty: 2, batch: 'B-2026-0718-01', unitCost: 185_000 }, { sku: 'FTN-UTP-100F-36', name: 'UTP 威脅防護授權 3 年', qty: 2, batch: 'B-2026-0718-01', unitCost: 156_000, expires: '2029-09-05' }], status: '已出貨' },
+  { id: 'sh1', shipNo: 'S-2026-0905-001', soNo: 'SO-2026-0712-004', orderId: 'o3', customer: '國昌建設', at: '2026-09-05', by: '黃彥霖', lines: [{ sku: 'FTN-FG100F', name: 'FortiGate 100F', qty: 2, batch: 'B-2026-0718-01', unitCost: 185_000 }], status: '已簽收', signedAt: '2026-09-08', method: '紙本掃描上傳', signFile: '國昌-簽收單掃描.pdf' },
+  { id: 'sh1b', shipNo: 'S-2026-0925-001', soNo: 'SO-2026-0712-004', orderId: 'o3', customer: '國昌建設', at: '2026-09-25', by: '黃彥霖', lines: [{ sku: 'FTN-UTP-100F-36', name: 'UTP 威脅防護授權 3 年', qty: 2, batch: 'B-2026-0718-01', unitCost: 156_000 }], status: '已出貨' },
   { id: 'sh2', shipNo: 'S-2026-0526-001', soNo: 'SO-2026-0515-001', orderId: 'o4', customer: '立德大學', at: '2026-05-26', by: '黃彥霖', lines: [{ sku: 'SPH-SC-EDU-800', name: 'Sophos Central 教育授權 800 端點', qty: 1, batch: 'B-2026-0520-01', unitCost: 420_000, expires: '2027-05-26' }], status: '已簽收', signedAt: '2026-06-02', method: '紙本掃描上傳', signFile: '立德-簽收單掃描.pdf' },
+  { id: 'sh3', shipNo: 'S-2025-1210-001', soNo: 'SO-2025-1201-005', orderId: 'o9', customer: '北辰物流', at: '2025-12-10', by: '黃彥霖', lines: [{ sku: 'CS-INSIGHT-12', name: 'CrowdStrike Falcon Insight 150 端點', qty: 1, batch: 'B-2025-1208-01', unitCost: 285_000, expires: '2026-12-15' }], status: '已簽收', signedAt: '2025-12-15', method: '紙本掃描上傳', signFile: '北辰-簽收單掃描.pdf' },
+])
+
+/** 料號主檔「出貨後需工程師登錄」（照現行 Product.requiresRegistration）：勾了的送達後進待註冊設備；配件、線材、服務不勾 */
+export const requiresRegistration: Record<string, boolean> = reactive({
+  'FTN-FG200F': true, 'FTN-FG100F': true, 'FTN-FG60F': true, 'FTN-FS148F': true, 'FTN-FAP231F': true, 'PAN-PA440': true, 'SPH-XGS4500': true,
+  'FTN-UTP-200F-36': true, 'FTN-UTP-100F-36': true, 'PAN-TP-440-12': true, 'CS-INSIGHT-12': true, 'FTN-FAZ300G-RNW': true, 'SPH-XGS2100-RNW-24': true,
+  'SPH-SC-EDU-800': true, 'FTN-FNAC-500': true, 'FTN-SDW-100F-12': true, 'SPH-XGS4500-XP-12': true,
+})
+
+/* 設備：國昌 100F 一台已登錄、一台逾期未登錄（UTP 授權那張出貨單還沒簽收，簽了才產生）；立德教育授權已登錄；台灣聯合租賃續約授權剛直送待登錄 */
+export const devices: Device[] = reactive<Device[]>([
+  { id: 'dev-o3-1', orderId: 'o3', soNo: 'SO-2026-0712-004', customer: '國昌建設', sku: 'FTN-FG100F', name: 'FortiGate 100F', kind: '硬體', qty: 1, deliveredAt: '2026-09-08', source: 'S-2026-0905-001', serial: 'FG100FTK24001187', expires: '2029-09-08', registeredAt: '2026-09-10', registeredBy: '李柏翰' },
+  { id: 'dev-o3-2', orderId: 'o3', soNo: 'SO-2026-0712-004', customer: '國昌建設', sku: 'FTN-FG100F', name: 'FortiGate 100F', kind: '硬體', qty: 1, deliveredAt: '2026-09-08', source: 'S-2026-0905-001' },
+  { id: 'dev-o4-1', orderId: 'o4', soNo: 'SO-2026-0515-001', customer: '立德大學', sku: 'SPH-SC-EDU-800', name: 'Sophos Central 教育授權 800 端點', kind: '授權', qty: 1, deliveredAt: '2026-06-02', source: 'S-2026-0526-001', licenseKey: 'SC-EDU-7Q4K-22MX-81PD', expires: '2027-05-26', registeredAt: '2026-06-03', registeredBy: '李柏翰' },
+  { id: 'dev-o9-1', orderId: 'o9', soNo: 'SO-2025-1201-005', customer: '北辰物流', sku: 'CS-INSIGHT-12', name: 'CrowdStrike Falcon Insight 150 端點', kind: '授權', qty: 1, deliveredAt: '2025-12-15', source: 'S-2025-1210-001', licenseKey: 'CS-INS-4H7P-9WQ2-K3TD', expires: '2026-12-15', registeredAt: '2025-12-16', registeredBy: '吳佳蓉' },
+  { id: 'dev-o1-1', orderId: 'o1', soNo: 'SO-2026-0929-012', customer: '台灣聯合租賃', sku: 'SPH-XGS2100-RNW-24', name: 'Sophos XGS 2100 續約授權 2 年', kind: '授權', qty: 1, deliveredAt: '2026-10-06', source: 'PO 2026-10-01-003' },
+])
+
+/* 服務合約：國昌硬體維護（生效、關聯 SO）、立德軟體支援（生效、快到期、沒關聯 SO）、晴川 SLA 草稿、台灣聯合租賃顧問已終止 */
+export const contracts: ServiceContract[] = reactive<ServiceContract[]>([
+  { id: 'c1', contractNo: 'CON-2026-0003', type: '硬體維護', customer: '國昌建設', orderId: 'o3', soNo: 'SO-2026-0712-004', ownerId: 'u-chen', owner: '陳冠宇', start: '2026-09-08', end: '2029-09-07', amount: 150_000, file: '國昌-硬體維護合約.pdf', lines: [{ name: 'FortiGate 100F 到府維護 3 年', amount: 150_000 }], status: '生效', createdAt: '2026-09-09T10:00:00+08:00', activatedAt: '2026-09-09T10:30:00+08:00' },
+  { id: 'c2', contractNo: 'CON-2025-0012', type: '軟體支援', customer: '立德大學', ownerId: 'u-lin', owner: '林雅婷', start: '2025-12-01', end: '2026-11-30', amount: 96_000, file: '立德-軟體支援合約.pdf', lines: [{ name: 'Sophos Central 年度技術支援', amount: 96_000 }], status: '生效', createdAt: '2025-11-20T09:00:00+08:00', activatedAt: '2025-11-25T14:00:00+08:00' },
+  { id: 'c3', contractNo: 'CON-2026-0004', type: 'SLA', customer: '晴川商業銀行', ownerId: 'u-chen', owner: '陳冠宇', start: '2026-11-01', end: '2027-10-31', amount: 360_000, lines: [{ name: '7×24 四小時到場', amount: 360_000 }], status: '草稿', note: '等上單核准後關聯 SO', createdAt: '2026-10-05T11:00:00+08:00' },
+  { id: 'c4', contractNo: 'CON-2025-0007', type: '顧問', customer: '台灣聯合租賃', ownerId: 'u-lin', owner: '林雅婷', start: '2025-07-01', end: '2026-06-30', amount: 240_000, file: '台灣聯合租賃-顧問合約.pdf', lines: [{ name: '資安顧問每月一次', amount: 240_000 }], status: '已終止', terminateReason: '客戶組織調整，提前終止', createdAt: '2025-06-20T10:00:00+08:00', activatedAt: '2025-06-25T10:00:00+08:00', terminatedAt: '2026-03-31T17:00:00+08:00' },
 ])
 
 /** 行政申請：報帳、請假、公務車、用印名片請購共用一個模組 */
@@ -1389,8 +1488,13 @@ export const attachments: Attachment[] = [
   { id: 'f4', type: '客戶回簽', refNo: 'D-2026-0901-007', party: '晴川商業銀行', fileName: '晴川商業銀行-回簽-v1.pdf', uploader: '陳冠宇', at: '2026-10-05T09:30:00+08:00', sizeKb: 1340, scan: '通過', hash: '5b19…0d3f' },
   { id: 'f5', type: '客戶回簽', refNo: 'D-2026-0820-001', party: '台灣聯合租賃', fileName: '台灣聯合租賃-回簽-v1.pdf', uploader: '林雅婷', at: '2026-09-28T17:10:00+08:00', sizeKb: 2210, scan: '通過', hash: 'a8c0…4e61' },
   { id: 'f6', type: '廠商簽回', refNo: '2026-10-01-003', party: '原廠台灣總代理 A', fileName: 'PO-2026-10-01-003-signed.pdf', uploader: '黃彥霖', at: '2026-10-07T16:30:00+08:00', sizeKb: 520, scan: '通過', hash: '3d4f…92c8' },
+  { id: 'f8b', type: '出貨簽收', refNo: 'SO-2026-0712-004', party: '國昌建設', fileName: '國昌-簽收單掃描.pdf', uploader: '陳冠宇', at: '2026-09-08T16:20:00+08:00', sizeKb: 640, scan: '通過', hash: 'a71e…09bc' },
   { id: 'f8', type: '出貨簽收', refNo: 'SO-2026-0515-001', party: '立德大學', fileName: '立德-簽收單掃描.pdf', uploader: '林雅婷', at: '2026-06-02T14:00:00+08:00', sizeKb: 880, scan: '通過', hash: 'c9a3…15d0' },
   { id: 'f8b', type: '驗收單', refNo: 'SO-2026-0515-001', party: '立德大學', fileName: '立德-驗收單.pdf', uploader: '林雅婷', at: '2026-06-02T14:05:00+08:00', sizeKb: 640, scan: '通過', hash: 'a71e…02c4' },
+  { id: 'f26', type: '出貨簽收', refNo: 'SO-2025-1201-005', party: '北辰物流', fileName: '北辰-簽收單掃描.pdf', uploader: '陳冠宇', at: '2025-12-15T14:00:00+08:00', sizeKb: 760, scan: '通過', hash: '5e2b…7a41' },
+  { id: 'f27', type: '驗收單', refNo: 'SO-2025-1201-005', party: '北辰物流', fileName: '北辰-驗收單.pdf', uploader: '陳冠宇', at: '2025-12-15T14:05:00+08:00', sizeKb: 590, scan: '通過', hash: 'd803…1c6e' },
+  { id: 'f28', type: '客戶回簽', refNo: 'D-2025-1105-002', party: '北辰物流', fileName: '北辰物流-回簽-v1.pdf', uploader: '陳冠宇', at: '2025-11-21T10:00:00+08:00', sizeKb: 420, scan: '通過', hash: '9a17…e352' },
+  { id: 'f29', type: '廠商報價單', refNo: 'D-2025-1105-002 v1', party: '通路商 D', fileName: 'D-Quote-20251118.pdf', uploader: '陳冠宇', at: '2025-11-18T16:00:00+08:00', sizeKb: 210, scan: '通過', hash: '41c0…b9d8' },
   { id: 'f9', type: '其他', refNo: 'D-2026-0928-002', party: '立德大學', fileName: 'EDR-POC-計畫書.docx', uploader: '陳冠宇', at: '2026-10-07T18:05:00+08:00', sizeKb: 310, scan: '通過', hash: '0b6e…3a9c' },
   { id: 'f11', type: '客戶回簽', refNo: 'D-2026-0922-001', party: '北辰物流', fileName: '北辰物流-回簽-v1.pdf', uploader: '陳冠宇', at: '2026-09-26T16:40:00+08:00', sizeKb: 1180, scan: '通過', hash: '7a2e…c0b1' },
   { id: 'f12', type: '客戶回簽', refNo: 'D-2026-0620-002', party: '國昌建設', fileName: '國昌建設-回簽-v1.pdf', uploader: '陳冠宇', at: '2026-07-09T15:20:00+08:00', sizeKb: 1260, scan: '通過', hash: '2c9d…41f8' },
@@ -1453,17 +1557,14 @@ export interface StockHold {
   allocs?: { batch: string; qty: number }[]
   note?: string
 }
-/** 預留貨的「今天」（示範資料固定日期） */
-export const HOLD_TODAY = '2026-11-03'
-/** 閒置：三個月（90 天）階段沒變；示範資料以 2026-11-03 為今天 */
+/** 閒置：三個月（90 天）階段沒變 */
 export const IDLE_DAYS = 90
-export const IDLE_TODAY = '2026-11-03'
 export const stageIdleDays = (d: Pick<Deal, 'stage' | 'stageAt' | 'updatedAt'>) =>
-  d.stage === 'SO已成立' || d.stage === '未成交' ? 0 : Math.floor((new Date(IDLE_TODAY).getTime() - new Date(d.stageAt ?? d.updatedAt).getTime()) / 86400000)
+  d.stage === 'SO已成立' || d.stage === '未成交' ? 0 : Math.floor((new Date(TODAY).getTime() - new Date(d.stageAt ?? d.updatedAt).getTime()) / 86400000)
 export const isIdle = (d: Pick<Deal, 'stage' | 'stageAt' | 'updatedAt'>) => stageIdleDays(d) >= IDLE_DAYS
 export const stockHolds: StockHold[] = reactive([
-  { id: 'h1', dealId: 'd13', dealNo: 'D-2026-1015-003', sku: 'FTN-FG60F', qty: 4, days: 15, status: '保留中', requesterId: 'u-chen', requester: '陳冠宇', requestedAt: '2026-10-20T10:12:00+08:00', approvedAt: '2026-10-21T09:05:00+08:00', approver: '黃彥霖', expiresAt: '2026-11-05', allocs: [{ batch: 'B-2026-0611-01-H1', qty: 4 }] },
-  { id: 'h2', dealId: 'd1', dealNo: 'D-2026-0914-003', sku: 'FTN-FS148F', qty: 2, days: 30, status: '待核准', requesterId: 'u-chen', requester: '陳冠宇', requestedAt: '2026-11-02T15:40:00+08:00' },
+  { id: 'h1', dealId: 'd13', dealNo: 'D-2026-1015-003', sku: 'FTN-FG60F', qty: 4, days: 15, status: '保留中', requesterId: 'u-chen', requester: '陳冠宇', requestedAt: `${addDays(TODAY, -14)}T10:12:00+08:00`, approvedAt: `${addDays(TODAY, -13)}T09:05:00+08:00`, approver: '黃彥霖', expiresAt: addDays(TODAY, 2), allocs: [{ batch: 'B-2026-0611-01-H1', qty: 4 }] },
+  { id: 'h2', dealId: 'd1', dealNo: 'D-2026-0914-003', sku: 'FTN-FS148F', qty: 2, days: 30, status: '待核准', requesterId: 'u-chen', requester: '陳冠宇', requestedAt: `${addDays(TODAY, -1)}T15:40:00+08:00` },
 ])
 
 /* ---------- 自有服務項目（1112 會議 #10）：自有工程的品項與標準成本由系統管理維護，業務只能選 ---------- */

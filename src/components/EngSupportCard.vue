@@ -4,7 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, ArrowDown, ArrowRight, MoreFilled } from '@element-plus/icons-vue'
 import { engGroups, type Deal, type EngRequest } from '../mock/data'
 import { useAppStore } from '../stores/app'
-import { dateTime } from '../utils/format'
+import { dateTime, localToday } from '../utils/format'
 
 /*
  * 工程支援：一個商機可以有多張技術服務單（T01、T02…），先 POC、再勘查、再部署、之後的服務各自一張。
@@ -24,7 +24,7 @@ const groupName = (t: EngRequest) => engGroups.find((g) => g.id === t.groupId)?.
 const awaitingMe = (t: EngRequest) => !props.readonly && t.status === '待接受' && t.assigneeIds.includes(store.currentUserId) && !store.isAccepted(t, store.currentUserId)
 const statusLabel = (s: EngRequest['status']) => (s === '已派工' ? '進行中' : s)
 const shortNo = (t: EngRequest) => t.requestNo.slice(t.requestNo.lastIndexOf('-') + 1)
-const TODAY = new Date('2026-10-08')
+const TODAY = new Date(localToday())
 const overdue = (t: EngRequest) => (t.status === '待派工' || t.status === '待接受' || t.status === '已派工' ? Math.max(0, Math.round((TODAY.getTime() - new Date(t.dueDate).getTime()) / 86400000)) : 0)
 
 const tickets = computed(() => store.engRequestsOf(props.deal))

@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { ArrowDown, ArrowRight } from '@element-plus/icons-vue'
-import { ALL_ROLES, pageDefs, permMatrix, permLog, permLabel, isLocked, PERM_LEVELS, type PermLevel } from '../../mock/permissions'
+import { ALL_ROLES, pageDefs, permMatrix, permLog, permLabel, isLocked, PERM_LEVELS, featureDefs, featurePerms, FEATURE_PREFIX, type PermLevel, type FeatureKey } from '../../mock/permissions'
 import type { Role } from '../../mock/data'
 import { useAppStore } from '../../stores/app'
 import { dateTime } from '../../utils/format'
@@ -16,8 +16,19 @@ const canEdit = computed(() => store.can('/admin/permissions', 'edit') && ['執�
 type Draft = Record<Role, Record<string, PermLevel>>
 const clone = (): Draft => JSON.parse(JSON.stringify(permMatrix))
 const draft = ref<Draft>(clone())
-watch(() => permLog.length, () => { draft.value = clone() })
-const dirty = computed(() => ALL_ROLES.some((r) => pageDefs.some((p) => draft.value[r][p.path] !== permMatrix[r][p.path])))
+/* 功能權限：頁面裡的某個動作（登錄序號／金鑰、看完整授權金鑰），每格只有有／無 */
+type FDraft = Record<FeatureKey, Role[]>
+const fclone = (): FDraft => JSON.parse(JSON.stringify(featurePerms))
+const fdraft = ref<FDraft>(fclone())
+watch(() => permLog.length, () => { draft.value = clone(); fdraft.value = fclone() })
+const fHas = (k: FeatureKey, r: Role) => fdraft.value[k].includes(r)
+const fChanged = (k: FeatureKey, r: Role) => fHas(k, r) !== featurePerms[k].includes(r)
+function fToggle(k: FeatureKey, r: Role) {
+  if (!canEdit.value) return
+  fdraft.value[k] = fHas(k, r) ? fdraft.value[k].filter((x) => x !== r) : [...fdraft.value[k], r]
+}
+const fDirty = computed(() => featureDefs.some((f) => ALL_ROLES.some((r) => fChanged(f.key, r))))
+const dirty = computed(() => fDirty.value || ALL_ROLES.some((r) => pageDefs.some((p) => draft.value[r][p.path] !== permMatrix[r][p.path])))
 const groups = computed(() => {
   const m = new Map<string, typeof pageDefs>()
   pageDefs.forEach((p) => { if (!m.has(p.group)) m.set(p.group, []); m.get(p.group)!.push(p) })
@@ -66,12 +77,21 @@ function save() {
       n++
     }
   }))
+  featureDefs.forEach((f) => ALL_ROLES.forEach((r) => {
+    if (fChanged(f.key, r)) {
+      store.setFeature(f.key, r, fHas(f.key, r))
+      n++
+    }
+  }))
   ElMessage.success(`已儲存 ${n} 格，立即生效`)
 }
 function discard() {
   draft.value = clone()
+  fdraft.value = fclone()
 }
-const pageLabel = (path: string) => pageDefs.find((p) => p.path === path)?.label ?? path
+const isFeature = (path: string) => path.startsWith(FEATURE_PREFIX)
+const pageLabel = (path: string) => (isFeature(path) ? `功能：${featureDefs.find((f) => FEATURE_PREFIX + f.key === path)?.label ?? path}` : (pageDefs.find((p) => p.path === path)?.label ?? path))
+const changeText = (x: { path: string; from: PermLevel; to: PermLevel }) => (isFeature(x.path) ? `${x.from === 'none' ? '無' : '有'} → ${x.to === 'none' ? '無' : '有'}` : `${permLabel[x.from]} → ${permLabel[x.to]}`)
 </script>
 
 <template>
@@ -134,6 +154,24 @@ const pageLabel = (path: string) => pageDefs.find((p) => p.path === path)?.label
         </tbody>
       </table>
     </section>
+    <section class="panel matrix-wrap feature-wrap">
+      <table class="matrix">
+        <thead>
+          <tr>
+            <th class="page-col">功能權限</th>
+            <th v-for="r in ALL_ROLES" :key="r" class="role-col">{{ r }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="f in featureDefs" :key="f.key">
+            <td class="page-col">{{ f.label }}</td>
+            <td v-for="r in ALL_ROLES" :key="r" class="c">
+              <button type="button" class="cell" :class="[fHas(f.key, r) ? 'edit' : 'none', { changed: fChanged(f.key, r) }]" :disabled="!canEdit" :aria-label="`${r}・${f.label}：${fHas(f.key, r) ? '有' : '無'}`" @click="fToggle(f.key, r)">{{ fHas(f.key, r) ? '有' : '無' }}</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
     <section class="panel log">
       <div class="panel-head"><h2>異動紀錄</h2></div>
       <table v-if="permLog.length" class="plain-table">
@@ -144,7 +182,7 @@ const pageLabel = (path: string) => pageDefs.find((p) => p.path === path)?.label
             <td>{{ x.by }}</td>
             <td>{{ x.role }}</td>
             <td>{{ pageLabel(x.path) }}</td>
-            <td>{{ permLabel[x.from] }} → {{ permLabel[x.to] }}</td>
+            <td>{{ changeText(x) }}</td>
           </tr>
         </tbody>
       </table>
@@ -154,6 +192,10 @@ const pageLabel = (path: string) => pageDefs.find((p) => p.path === path)?.label
 </template>
 
 <style scoped>
+.feature-wrap {
+  margin-top: 14px;
+}
+
 .legend {
   display: flex;
   gap: 8px;

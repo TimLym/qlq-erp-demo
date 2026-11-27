@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAppStore } from '../stores/app'
 import { deals, quotes, orders, transferOf } from '../mock/data'
 import { money, pct, dateTime } from '../utils/format'
@@ -34,6 +34,16 @@ const isAuditStep = computed(() => canAct.value && store.role === '採購' && a.
 const margin = computed(() => (a.value && a.value.cost !== undefined && a.value.amount > 0 ? (a.value.amount - a.value.cost) / a.value.amount : null))
 
 /* 送件人在第一關還沒回應前可以收回 */
+/* 我送出被退回、還沒重送：到商機補件重送 */
+const canResubmit = computed(() => !!a.value && store.returnedToMe.some((x) => x.id === a.value!.id))
+async function doCancel() {
+  const x = a.value
+  if (!x) return
+  const ok = await ElMessageBox.confirm(`取消後「${x.title}」不會再出現在我待簽核，之後要送審請從原單據重新送出。`, '取消簽核', { confirmButtonText: '取消簽核', cancelButtonText: '返回', type: 'warning' }).then(() => true).catch(() => false)
+  if (!ok || !store.cancelReturned(x.id)) return
+  ElMessage.success('已取消簽核')
+  emit('close')
+}
 const canRecall = computed(() => !!a.value && a.value.status === '待簽核' && a.value.currentStep === 0 && a.value.submitterId === store.currentUserId)
 /* 駁回：回上一關；第一關沒有上一關，只能退回 */
 const canSendBack = computed(() => canAct.value && (a.value?.currentStep ?? 0) > 0)
@@ -192,7 +202,7 @@ const typeTag: Record<string, string> = { 上單: 'teal', PO: 'slate', 預付: '
             <li v-for="(h, i) in a.history" :key="i">
               <span class="h-when num">{{ dateTime(h.at) }}</span>
               <span class="h-who">{{ h.name }}<span class="muted">（{{ h.role }}）</span></span>
-              <span class="h-action" :class="{ reject: h.action === '退回' || h.action === '收回', back: h.action === '駁回' }">{{ h.action }}</span>
+              <span class="h-action" :class="{ reject: h.action === '退回' || h.action === '收回' || h.action === '取消', back: h.action === '駁回' }">{{ h.action }}</span>
               <span v-if="h.note" class="h-note muted">{{ h.note }}</span>
             </li>
           </ol>
@@ -219,9 +229,15 @@ const typeTag: Record<string, string> = { 上單: 'teal', PO: 'slate', 預付: '
           <el-button @click="doRecall">收回</el-button>
         </div>
       </footer>
+      <footer v-else-if="canResubmit" class="foot">
+        <div class="foot-actions">
+          <el-button @click="doCancel">取消簽核</el-button>
+          <el-button v-if="deal" type="primary" @click="emit('open-deal', deal.id)">查看詳情</el-button>
+        </div>
+      </footer>
       <footer v-else class="foot muted">
         <span v-if="a.status === '待簽核'">目前關卡為 {{ a.route[a.currentStep] }}。</span>
-        <span v-else>此單已{{ a.status === '已核准' ? '核准' : a.status === '已收回' ? '由送件人收回' : '退回' }}。</span>
+        <span v-else>此單已{{ a.status === '已核准' ? '核准' : a.status === '已收回' ? '由送件人收回' : a.status === '已取消' ? '由送件人取消' : '退回' }}。</span>
       </footer>
     </div>
   </el-drawer>

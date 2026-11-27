@@ -8,7 +8,7 @@ import ApprovalDrawer from '../../components/ApprovalDrawer.vue'
 import DealDrawer from '../../components/DealDrawer.vue'
 import SignoffTable from '../../components/SignoffTable.vue'
 import AttachmentsBrowser from '../../components/AttachmentsBrowser.vue'
-import { shipments, type Approval } from '../../mock/data'
+import type { Approval } from '../../mock/data'
 
 const route = useRoute()
 const router = useRouter()
@@ -24,9 +24,8 @@ function onTab(name: string | number) {
 const openApproval = ref<string | null>((route.query.open as string | undefined) ?? null)
 if (route.query.open) router.replace({ query: {} })
 const openDeal = ref<string | null>(null)
-/* 等待簽收的數量跟首頁的數字卡同一個算法 */
-const scopedSo = computed(() => new Set(store.scopedOrders.map((o) => o.soNo)))
-const signoffCount = computed(() => shipments.filter((s) => s.status === '已出貨' && scopedSo.value.has(s.soNo)).length)
+/* 等待簽收的數量跟首頁、導覽列同一個算法 */
+const signoffCount = computed(() => store.waitingSignoffs.length)
 
 /* 類型篩選只對前三個簽核頁簽有意義 */
 const typeFilter = ref<string>('')
@@ -35,7 +34,9 @@ function filterType(list: Approval[]) {
   return typeFilter.value ? list.filter((a) => a.type === typeFilter.value) : list
 }
 const pending = computed(() => filterType(store.pendingForMe))
-const mine = computed(() => filterType(store.submittedByMe).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)))
+const returned = computed(() => filterType(store.returnedToMe))
+const pendingCount = computed(() => store.pendingForMe.length + store.returnedToMe.length)
+const mine = computed(() => filterType(store.waitingOnOthers).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)))
 const history = computed(() =>
   filterType(store.approvals)
     .flatMap((a) => a.history.map((h) => ({ a, h })))
@@ -43,7 +44,7 @@ const history = computed(() =>
 )
 
 const typeTag: Record<string, string> = { 上單: 'teal', PO: 'slate', 預付: 'amber', 供應商建檔: 'olive', 品項參考成本: 'slate', 申請: 'slate' }
-const statusTag: Record<string, string> = { 待簽核: 'amber', 已核准: 'olive', 已退回: 'red', 已收回: 'slate' }
+const statusTag: Record<string, string> = { 待簽核: 'amber', 已核准: 'olive', 已退回: 'red', 已收回: 'slate', 已取消: 'slate' }
 </script>
 
 <template>
@@ -66,15 +67,24 @@ const statusTag: Record<string, string> = { 待簽核: 'amber', 已核准: 'oliv
 
     <el-tabs v-model="tab" @tab-change="onTab">
       <el-tab-pane name="pending">
-        <template #label>我待簽核<span v-if="store.pendingForMe.length" class="count hot tab-count">{{ store.pendingForMe.length }}</span></template>
+        <template #label>我待簽核<span v-if="pendingCount" class="count tab-count">{{ pendingCount }}</span></template>
         <section class="panel">
-          <p v-if="!pending.length" class="empty">目前沒有等你簽核的單據。</p>
+          <p v-if="!pending.length && !returned.length" class="empty">目前沒有等你簽核的單據。</p>
           <table v-else class="plain-table rows approvals">
             <colgroup><col class="c-type" /><col class="c-title" /><col class="c-at" /><col class="c-route" /></colgroup>
             <thead>
               <tr><th>類型</th><th>標題</th><th>送出時間</th><th>簽核進度</th></tr>
             </thead>
             <tbody>
+              <tr v-for="a in returned" :key="a.id" @click="openApproval = a.id">
+                <td><span class="tag" :class="typeTag[a.type]">{{ a.type }}</span></td>
+                <td>
+                  <div class="title">{{ a.title }}<span class="tag red">被退回</span></div>
+                  <div class="muted small"><span class="num">{{ a.refNo }}</span> · {{ store.returnNote(a)?.name }}：{{ store.returnNote(a)?.note }}</div>
+                </td>
+                <td class="muted nowrap">{{ dateTime(a.submittedAt) }}</td>
+                <td><ApprovalRoute :route="a.route" :current="a.currentStep" :status="a.status" /></td>
+              </tr>
               <tr v-for="a in pending" :key="a.id" @click="openApproval = a.id">
                 <td><span class="tag" :class="typeTag[a.type]">{{ a.type }}</span></td>
                 <td>
@@ -89,9 +99,10 @@ const statusTag: Record<string, string> = { 待簽核: 'amber', 已核准: 'oliv
         </section>
       </el-tab-pane>
 
-      <el-tab-pane name="mine" label="等待他人">
+      <el-tab-pane name="mine">
+        <template #label>等待他人<span v-if="store.waitingOnOthers.length" class="count tab-count">{{ store.waitingOnOthers.length }}</span></template>
         <section class="panel">
-          <p v-if="!mine.length" class="empty">你還沒有送出任何單據。</p>
+          <p v-if="!mine.length" class="empty">目前沒有等別人簽核的單據。</p>
           <table v-else class="plain-table rows approvals">
             <colgroup><col class="c-type" /><col class="c-title" /><col class="c-at" /><col class="c-route" /></colgroup>
             <thead>
@@ -118,7 +129,7 @@ const statusTag: Record<string, string> = { 待簽核: 'amber', 已核准: 'oliv
             <tbody>
               <tr v-for="(r, i) in history" :key="i" @click="openApproval = r.a.id">
                 <td class="muted id nowrap">{{ dateTime(r.h.at) }}</td>
-                <td><span class="action" :class="{ reject: r.h.action === '退回' || r.h.action === '收回', back: r.h.action === '駁回' }">{{ r.h.action }}</span></td>
+                <td><span class="action" :class="{ reject: r.h.action === '退回' || r.h.action === '收回' || r.h.action === '取消', back: r.h.action === '駁回' }">{{ r.h.action }}</span></td>
                 <td>{{ r.h.name }}<span class="muted">（{{ r.h.role }}）</span></td>
                 <td><span class="tag" :class="typeTag[r.a.type]">{{ r.a.type }}</span> {{ r.a.title }}</td>
                 <td class="muted">{{ r.h.note ?? '' }}</td>

@@ -9,7 +9,7 @@ import { deals, orders, customers, dealMembers, pipelineStages, stageDefaultProb
 import { useAppStore } from '../../stores/app'
 import { deptWarningOf } from '../../utils/deptCheck'
 import { themes } from '../../theme'
-import { money, pct, dateTime } from '../../utils/format'
+import { money, pct, dateTime, localToday } from '../../utils/format'
 import DealDrawer from '../../components/DealDrawer.vue'
 import { pickFilter, moneyBucket, MONEY_BUCKETS, ageBucket, AGE_BUCKETS } from '../../utils/checkFilter'
 import MembersDialog from '../../components/MembersDialog.vue'
@@ -225,8 +225,11 @@ const blankForm = () => ({ customer: '', dept: '', contact: '', product: '', amo
 const form = ref(blankForm())
 /* 續約自：同一客戶、已成立 SO 的商機；選了就帶原案的類型、部門、產品 */
 const renewalOptions = computed(() => store.renewalCandidates(form.value.customer))
-/** 原 SO 的授權清單：續約項目從這裡勾 */
-const renewalLicenses = computed(() => (form.value.renewalOf ? orders.find((o) => o.dealId === form.value.renewalOf)?.licenses.filter((l) => l.expires && l.expires !== '—') ?? [] : []))
+/** 原 SO 已登錄的設備與生效中的合約：續約項目從這裡勾 */
+const renewalLicenses = computed(() => {
+  const so = form.value.renewalOf ? orders.find((o) => o.dealId === form.value.renewalOf) : undefined
+  return so ? store.renewalSources(so) : []
+})
 const coTermNote = computed(() => {
   const picked = renewalLicenses.value.filter((l) => form.value.renewalItems.includes(l.id))
   const dates = [...new Set(picked.map((l) => l.expires))]
@@ -241,6 +244,11 @@ watch(() => form.value.renewalOf, (id) => {
   if (!form.value.product.trim()) form.value.product = `${d.product} 續約`
   form.value.via = d.via
   form.value.endUser = d.endUser ?? ''
+})
+/* 續約預估金額：勾選的設備（原報價單單價 × 數量）與合約（合約金額）加總；都對不到單價就不動，由業務填 */
+watch(() => [...form.value.renewalItems], (ids) => {
+  const sum = renewalLicenses.value.filter((x) => ids.includes(x.id)).reduce((n, x) => n + x.estimate, 0)
+  if (sum > 0) form.value.amount = sum
 })
 watch(() => form.value.customer, () => { form.value.renewalOf = '' })
 const activeDeals = computed(() => deals.filter((d) => d.customer === form.value.customer && d.stage !== '未成交' && d.stage !== 'SO已成立'))
@@ -297,7 +305,7 @@ async function createDeal() {
   if (form.value.dept === NEW_DEPT) rec.depts.push({ name: dept })
   const needsEng = form.value.needsEng
   const now = new Date()
-  const ymd = now.toISOString().slice(0, 10)
+  const ymd = localToday(now)
   const seq = deals.filter((d) => d.dealNo.startsWith(`D-${ymd.slice(0, 4)}-${ymd.slice(5, 7)}${ymd.slice(8, 10)}`)).length + 1
   const dealNo = `D-${ymd.slice(0, 4)}-${ymd.slice(5, 7)}${ymd.slice(8, 10)}-${String(seq).padStart(3, '0')}`
   const close = new Date(now.getTime() + 30 * 86400000).toISOString().slice(0, 10)
@@ -495,12 +503,12 @@ onMounted(() => {
             </el-radio-group>
           </el-form-item>
         </div>
-        <el-form-item v-if="form.renewalOf" label="續約項目（原 SO 的授權）">
+        <el-form-item v-if="form.renewalOf" label="續約項目（原 SO 的設備與合約）">
           <el-checkbox-group v-model="form.renewalItems" class="serials">
-            <el-checkbox v-for="l in renewalLicenses" :key="l.id" :value="l.id">{{ l.sku }} × {{ l.qty }}<span class="muted small"> · {{ l.expires }} 到期</span></el-checkbox>
+            <el-checkbox v-for="l in renewalLicenses" :key="l.id" :value="l.id">{{ l.label }}</el-checkbox>
           </el-checkbox-group>
           <div v-if="coTermNote" class="muted small">{{ coTermNote }}</div>
-          <div v-else-if="!renewalLicenses.length" class="muted small">原 SO 還沒有授權到期資料。</div>
+          <div v-else-if="!renewalLicenses.length" class="muted small">原 SO 還沒有已登錄的設備或生效中的合約。</div>
         </el-form-item>
         <div class="grid2">
           <el-form-item label="交易方式">

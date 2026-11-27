@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { handovers as seed, users, type HandoverCase } from '../../mock/data'
 import { useAppStore } from '../../stores/app'
+import { localToday } from '../../utils/format'
 
 const store = useAppStore()
 
@@ -26,7 +27,7 @@ function complete(h: HandoverCase) {
     return
   }
   h.status = '已完成'
-  h.completedAt = '2026-10-08'
+  h.completedAt = localToday()
   ElMessage.success(`${h.customer} 已交接給 ${h.successor}，進行中商機與代辦已轉移`)
 }
 </script>

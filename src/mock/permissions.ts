@@ -91,6 +91,21 @@ export interface PermChange {
 }
 export const permLog: PermChange[] = reactive([])
 
+/*
+ * 功能權限（2026-11-25）：不是頁面，是頁面裡某個動作，矩陣頁另一區勾「有／無」。
+ * 授權金鑰在畫面一律遮罩，有「看完整授權金鑰」的人才能按顯示。
+ */
+export type FeatureKey = 'registerDevice' | 'viewLicenseKey'
+export const featureDefs: { key: FeatureKey; label: string }[] = [
+  { key: 'registerDevice', label: '登錄序號／金鑰' },
+  { key: 'viewLicenseKey', label: '看完整授權金鑰' },
+]
+export const FEATURE_PREFIX = 'feature:'
+export const featurePerms = reactive<Record<FeatureKey, Role[]>>({
+  registerDevice: ['工程主管', '工程師'],
+  viewLicenseKey: ['工程主管'],
+})
+
 /** 網址對應的頁面；不在導覽裡的頁（通知中心、個人設定、外部頁）回 undefined，表示不受矩陣管 */
 export const pageOf = (path: string): PageDef | undefined => pageDefs.find((p) => p.path === path)
 /** 系統管理員對權限矩陣頁固定可操作，避免把自己鎖在外面 */

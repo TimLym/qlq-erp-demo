@@ -2,9 +2,10 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { isGuarantee, isOrderClosed, milestoneTaxes, type Milestone, type Order } from '../../mock/data'
+import { isGuarantee, milestoneTaxes, type Milestone, type Order } from '../../mock/data'
 import { useAppStore } from '../../stores/app'
 import { useJump } from '../../composables/useJump'
+import { useArActions } from '../../composables/useArActions'
 import { money, localToday } from '../../utils/format'
 
 /*
@@ -63,18 +64,9 @@ const sumTax = computed(() => rows.value.reduce((n, r) => n + r.tax, 0))
 const mmdd = (d?: string) => (d ? d.slice(5).replace('-', '/') : '—')
 const daysLate = (d?: string) => (d ? Math.max(0, Math.round((new Date(today).getTime() - new Date(d).getTime()) / 86400000)) : 0)
 
-async function issue(r: Row) {
-  const { value } = await ElMessageBox.prompt('發票號碼', `開立發票｜${r.o.soNo} 第 ${r.i + 1} 期 ${r.m.label}`, { inputValue: 'AB-', inputPlaceholder: '例：AB-12345678', confirmButtonText: '已開立', cancelButtonText: '取消', inputValidator: (v) => /^[A-Z]{2}-\d{8}$/.test(v.trim()) || '格式：兩碼英文加 8 碼數字' }).catch(() => ({ value: '' }))
-  if (!value) return
-  store.issueInvoice(r.o, r.i, value.trim())
-  ElMessage.success(`第 ${r.i + 1} 期發票已開立，業務會收到通知`)
-}
-async function paid(r: Row) {
-  const ok = await ElMessageBox.confirm(`確認 ${r.o.soNo} 第 ${r.i + 1} 期 ${r.m.label} 已收款 ${money(r.tax)}（含稅）？`, '收款入帳', { confirmButtonText: '已收款', cancelButtonText: '取消' }).then(() => true, () => false)
-  if (!ok) return
-  store.confirmPaid(r.o, r.i)
-  ElMessage.success(isOrderClosed(r.o) ? '已收款，訂單結案' : '已收款，業務會收到通知')
-}
+const ar = useArActions()
+const issue = (r: Row) => ar.issue(r.o, r.i)
+const paid = (r: Row) => ar.paid(r.o, r.i)
 async function sendBack(r: Row) {
   const { value } = await ElMessageBox.prompt('退回原因（業務會收到通知，改好期別再重新通知開票）', `退回請款｜${r.o.soNo} 第 ${r.i + 1} 期`, { confirmButtonText: '退回', cancelButtonText: '取消', inputValidator: (v) => !!v.trim() || '請填退回原因' }).catch(() => ({ value: '' }))
   if (!value) return

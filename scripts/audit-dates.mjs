@@ -82,8 +82,6 @@ export function checkDates(m, issues) {
       if (shipLog && day(shipLog) !== s.at) issues.push(`${tag} 出貨紀錄 ${day(shipLog)} ≠ 出貨單日期 ${s.at}`)
       const signLog = log.find((e) => e.text.includes('客戶簽收'))?.at
       if (s.signedAt && signLog && day(signLog) !== s.signedAt) issues.push(`${tag} 簽收紀錄 ${day(signLog)} ≠ 出貨單簽收日 ${s.signedAt}`)
-      for (const l of o.licenses) if (l.kind === '授權' && l.start && l.start !== s.at && ships.length === 1) issues.push(`${tag} 授權 ${l.name} 起日 ${l.start} ≠ 出貨日 ${s.at}`)
-      if (s.signedAt) for (const l of o.licenses) if (l.kind !== '授權' && l.start && l.start !== s.signedAt && ships.length === 1) issues.push(`${tag} ${l.kind} ${l.name} 起日 ${l.start} ≠ 驗收日 ${s.signedAt}`)
     }
     const accepted = ships.map((s) => s.signedAt).filter(Boolean).sort().pop()
     o.milestones.forEach((ms, i) => {

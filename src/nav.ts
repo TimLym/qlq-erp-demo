@@ -89,7 +89,7 @@ export const navGroups: NavGroup[] = [
       { roles: ['業務', '業務主管', '執行長', '採購', '財務主管'], label: '庫存查詢', path: '/inventory', ready: true },
       { roles: ['採購', '執行長'], label: '進貨單', path: '/inventory/receipts', notes: ['供應商出貨單簽收', '批次成本建立'] },
       { roles: ['業務', '業務主管', '採購', '執行長'], label: '出貨單', path: '/inventory/shipments', ready: true },
-      { roles: ['業務', '業務主管', '採購', '執行長'], label: '到期項目', path: '/inventory/licenses', ready: true },
+      { roles: ['業務', '業務主管', '採購', '執行長', '工程主管', '工程師'], label: '到期管控', path: '/inventory/licenses', ready: true },
     ],
   },
   {

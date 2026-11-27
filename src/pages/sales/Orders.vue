@@ -8,7 +8,7 @@ import { Setting } from '@element-plus/icons-vue'
 import { deals, isOrderClosed, isGuarantee, guaranteeReasonText, orderTaxTotal, overduePay, type Order } from '../../mock/data'
 import { useAppStore } from '../../stores/app'
 import { themes } from '../../theme'
-import { money, pct } from '../../utils/format'
+import { money, pct, localToday } from '../../utils/format'
 import { supplyProgress, engProgress, canAccept, billingProgress, pctText } from '../../utils/execProgress'
 import SoDrawer from '../../components/SoDrawer.vue'
 import BillingRequestDialog from '../../components/BillingRequestDialog.vue'
@@ -43,7 +43,7 @@ const theme = computed(() => {
   })
 })
 
-const today = new Date().toISOString().slice(0, 10)
+const today = localToday()
 const inactive = (o: Order) => isGuarantee(o) || !!o.voidedAt
 
 /* 執行進度篩選：作廢、保證單、已結案互斥；其餘可疊加（例如合約變更中又未到客戶） */
@@ -140,12 +140,16 @@ function colRenderer(p: { data?: Order }) {
   const late = overduePay(o, today).length
   return `<span class="cnt${b.toCollect ? '' : ' zero'}">${b.toCollect}</span>${late ? `<span class="fp-flag red">逾期 ${late}</span>` : ''}`
 }
-/* 開票進度、收款進度（含稅） */
+/* 金額看含稅或未稅（個人偏好，SO 抽屜跟著同一個設定） */
+const taxOn = computed(() => store.soTaxView === '含稅')
+const amtOf = (o: Order) => (taxOn.value ? orderTaxTotal(o) : o.amount)
+watch(taxOn, () => api.value?.refreshCells({ force: true }))
+/* 開票進度、收款進度 */
 const progRenderer = (kind: 'inv' | 'pay') => (p: { data?: Order }) => {
   const o = p.data
   if (!o) return ''
   if (inactive(o) || !store.canSeeOrderMoney(o)) return dash
-  const b = billingProgress(o)
+  const b = billingProgress(o, taxOn.value)
   const [done, n, ratio, k] = kind === 'inv' ? [b.invoiced, b.invCount, b.invoicedPct, '開票'] : [b.paid, b.paidCount, b.paidPct, '收款']
   return `<div class="prog"><span class="amt">${money(done)} / ${money(b.total)}</span><span class="sub">${k} ${n}/${b.count} 期 · ${pct(ratio, 0)}</span></div>`
 }
@@ -178,19 +182,18 @@ const allColumnDefs = (): ColDef<Order>[] => [
   { field: 'customer', headerName: '客戶', flex: 1, minWidth: 120, ...pickFilter<Order>((o) => o.customer), cellRenderer: (p: { data?: Order }) => (p.data ? custHtml(p.data) : '') },
   { field: 'product', headerName: '需求摘要', width: 260, hide: true, tooltipField: 'product', ...pickFilter<Order>((o) => o.product) },
   { field: 'owner', headerName: '負責業務', width: 96, ...pickFilter<Order>((o) => o.owner) },
-  { field: 'amount', headerName: '訂單金額（未稅）', width: 128, cellClass: 'num ag-right-aligned-cell', ...pickFilter<Order>((o) => (isGuarantee(o) ? '保證單' : !store.canSeeOrderMoney(o) ? null : moneyBucket(o.amount)), [...MONEY_BUCKETS, '保證單']), cellRenderer: moneyCell((o) => o.amount) },
-  { colId: 'amountTax', headerName: '訂單金額（含稅）', width: 150, hide: true, cellClass: 'num ag-right-aligned-cell', ...pickFilter<Order>((o) => (isGuarantee(o) ? '保證單' : !store.canSeeOrderMoney(o) ? null : moneyBucket(orderTaxTotal(o))), [...MONEY_BUCKETS, '保證單']), valueGetter: (p) => (p.data ? orderTaxTotal(p.data) : 0), cellRenderer: moneyCell((o) => orderTaxTotal(o)) },
+  { field: 'amount', headerName: `訂單金額（${store.soTaxView}）`, width: 136, cellClass: 'num ag-right-aligned-cell', ...pickFilter<Order>((o) => (isGuarantee(o) ? '保證單' : !store.canSeeOrderMoney(o) ? null : moneyBucket(amtOf(o))), [...MONEY_BUCKETS, '保證單']), valueGetter: (p) => (p.data ? amtOf(p.data) : 0), cellRenderer: moneyCell(amtOf) },
   { colId: 'marginAmt', headerName: salesOnly.value ? '業務毛利金額' : '毛利金額', width: 132, hide: true, cellClass: 'num ag-right-aligned-cell', ...pickFilter<Order>((o) => (isGuarantee(o) ? '保證單' : !store.canSeeOrderMoney(o) ? null : o.amount - o.cost < 0 ? '虧損' : o.amount - o.cost < 100_000 ? '10 萬以下' : o.amount - o.cost < 300_000 ? '10–30 萬' : '30 萬以上'), ['虧損', '10 萬以下', '10–30 萬', '30 萬以上', '保證單']), valueGetter: (p) => (p.data ? p.data.amount - p.data.cost : 0), cellRenderer: moneyCell((o) => o.amount - o.cost), tooltipValueGetter: (p) => (p.data ? marginTip(p.data) : '') },
   { colId: 'margin', headerName: salesOnly.value ? '業務毛利率' : '毛利率', width: 96, ...pickFilter<Order>((o) => (store.canSeeOrderMoney(o) ? marginBucket(marginOf(o)) : null), MARGIN_BUCKETS), valueGetter: (p) => (p.data ? marginOf(p.data) : 0), valueFormatter: (p) => pct(p.value), cellClass: 'num ag-right-aligned-cell', tooltipValueGetter: (p) => (p.data ? marginTip(p.data) : '') },
   { colId: 'exec', headerName: '執行進度', width: 280, sortable: false, cellRenderer: execRenderer, cellClass: 'cp-col', filter: CheckFilter, filterParams: { options: EXEC_OPTS, match: matchExec } },
   { colId: 'toInvoice', headerName: '待開票筆數', width: 108, cellClass: 'ag-right-aligned-cell', valueGetter: (p) => (p.data && !inactive(p.data) ? billingProgress(p.data).toInvoice : -1), cellRenderer: invRenderer, filter: CheckFilter, filterParams: { options: INV_OPTS, match: matchInv } },
-  { colId: 'invProgress', headerName: '開票進度（含稅）', width: 210, hide: true, ...pickFilter<Order>((o) => (inactive(o) || !store.canSeeOrderMoney(o) ? null : pctBucket(billingProgress(o).invoicedPct)), PCT_BUCKETS), valueGetter: (p) => (p.data && !inactive(p.data) ? billingProgress(p.data).invoicedPct : -1), cellRenderer: progRenderer('inv') },
+  { colId: 'invProgress', headerName: `開票進度（${store.soTaxView}）`, width: 210, hide: true, ...pickFilter<Order>((o) => (inactive(o) || !store.canSeeOrderMoney(o) ? null : pctBucket(billingProgress(o, taxOn.value).invoicedPct)), PCT_BUCKETS), valueGetter: (p) => (p.data && !inactive(p.data) ? billingProgress(p.data, taxOn.value).invoicedPct : -1), cellRenderer: progRenderer('inv') },
   { colId: 'toCollect', headerName: '待收款筆數', width: 108, cellClass: 'ag-right-aligned-cell', valueGetter: (p) => (p.data && !inactive(p.data) ? billingProgress(p.data).toCollect : -1), cellRenderer: colRenderer, filter: CheckFilter, filterParams: { options: COL_OPTS, match: matchCol } },
-  { colId: 'payProgress', headerName: '收款進度（含稅）', width: 210, hide: true, ...pickFilter<Order>((o) => (inactive(o) || !store.canSeeOrderMoney(o) ? null : pctBucket(billingProgress(o).paidPct)), PCT_BUCKETS), valueGetter: (p) => (p.data && !inactive(p.data) ? billingProgress(p.data).paidPct : -1), cellRenderer: progRenderer('pay') },
+  { colId: 'payProgress', headerName: `收款進度（${store.soTaxView}）`, width: 210, hide: true, ...pickFilter<Order>((o) => (inactive(o) || !store.canSeeOrderMoney(o) ? null : pctBucket(billingProgress(o, taxOn.value).paidPct)), PCT_BUCKETS), valueGetter: (p) => (p.data && !inactive(p.data) ? billingProgress(p.data, taxOn.value).paidPct : -1), cellRenderer: progRenderer('pay') },
   { colId: 'actions', headerName: '動作', width: 176, filter: false, sortable: false, cellRenderer: actRenderer },
 ]
 /* 金額類欄位：工程角色直接不給（欄位設定也看不到），切換示範身分時重建 */
-const MONEY_COLS = new Set(['amount', 'amountTax', 'marginAmt', 'margin', 'toInvoice', 'invProgress', 'toCollect', 'payProgress', 'actions'])
+const MONEY_COLS = new Set(['amount', 'marginAmt', 'margin', 'toInvoice', 'invProgress', 'toCollect', 'payProgress', 'actions'])
 const idOf = (c: ColDef<Order>) => (c.colId ?? c.field) as string
 const columnDefs = computed(() => allColumnDefs().filter((c) => !(engView.value && MONEY_COLS.has(idOf(c)))))
 /* 欄位設定：組合欄底下列子欄；其他照順序 */
@@ -372,6 +375,10 @@ function close() {
       <el-input v-model="quick" placeholder="搜尋訂單、商機、客戶、內容、業務" clearable class="quick" />
       <span class="muted small">{{ filtered ? `篩選後 ${shown} 筆` : `共 ${shown} 筆` }}</span>
       <span class="spacer"></span>
+      <el-radio-group v-if="!engView" :model-value="store.soTaxView" size="default" @update:model-value="(v: string | number | boolean | undefined) => store.setSoTaxView(v as '含稅' | '未稅')">
+        <el-radio-button value="未稅">未稅</el-radio-button>
+        <el-radio-button value="含稅">含稅</el-radio-button>
+      </el-radio-group>
       <el-select :model-value="activeView" placeholder="我的視圖" class="views" @change="applyView">
         <el-option v-for="v in views" :key="v.name" :value="v.name" :label="v.isDefault ? `${v.name}（預設）` : v.name" />
       </el-select>

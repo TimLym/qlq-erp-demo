@@ -508,7 +508,7 @@ body.rail-collapsed .deal-drawer-mask {
   text-decoration: underline;
 }
 
-/* 頁面上方的頁簽列（應收／開票、工程服務、到期項目）：目前所在頁簽實心標示 */
+/* 頁面上方的頁簽列（應收／開票、工程服務、到期管控）：目前所在頁簽實心標示 */
 .chips {
   display: flex;
   gap: 8px;

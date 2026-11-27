@@ -208,10 +208,10 @@ export function canAccept(o: Order): { ok: boolean; reason: string } {
 
 export const pctText = (v: number | null) => (v === null ? '—' : `${Math.floor(v * 100)}%`)
 
-/** 開票、收款進度（含稅）：金額、％、筆數 */
-export function billingProgress(o: Pick<Order, 'amount' | 'taxTotal' | 'milestones'>) {
-  const mt = milestoneTaxes(o)
-  const total = orderTaxTotal(o)
+/** 開票、收款進度：金額、％、筆數；tax=false 時金額用未稅 */
+export function billingProgress(o: Pick<Order, 'amount' | 'taxTotal' | 'milestones'>, tax = true) {
+  const mt = tax ? milestoneTaxes(o) : o.milestones.map((m) => m.amount)
+  const total = tax ? orderTaxTotal(o) : o.amount
   const ms = o.milestones
   const isInv = (s: string) => s === '已開票' || s === '已收款'
   const invoiced = ms.reduce((n, m, i) => n + (isInv(m.status) ? mt[i]! : 0), 0)

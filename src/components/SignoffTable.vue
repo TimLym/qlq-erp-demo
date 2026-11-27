@@ -1,20 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { shipments, orders, type Shipment } from '../mock/data'
+import { orders, type Shipment } from '../mock/data'
 import { useAppStore } from '../stores/app'
 import ShipmentDrawer from './ShipmentDrawer.vue'
 
 /* 等待簽收：已出貨、還沒拿到客戶簽收的出貨單。簽收完成訂單進到「驗收」，這裡就消失（簽核中心的頁簽） */
 const store = useAppStore()
-const TODAY = new Date('2026-10-08')
-const list = computed(() => {
-  const mine = new Set(store.scopedOrders.map((o) => o.soNo))
-  return shipments
-    .filter((s) => s.status === '已出貨' && mine.has(s.soNo))
-    .map((s) => ({ s, days: Math.round((TODAY.getTime() - new Date(s.at).getTime()) / 86400000) }))
-    .sort((a, b) => b.days - a.days)
-})
+const list = computed(() => store.waitingSignoffs)
 const signing = ref<(typeof orders)[number] | null>(null)
 function sign(s: Shipment) {
   const o = orders.find((x) => x.id === s.orderId)
@@ -23,7 +16,7 @@ function sign(s: Shipment) {
 function onSigned(orderId: string, method: string, file: string) {
   const o = orders.find((x) => x.id === orderId)
   if (!o) return
-  store.signOff(o, method, undefined, file)
+  if (!store.signOff(o, method, undefined, file)) return
   ElMessage.success(`${o.customer} 已簽收（${method}），訂單進到「驗收」`)
 }
 </script>

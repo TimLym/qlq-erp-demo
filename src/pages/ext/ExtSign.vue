@@ -35,11 +35,12 @@ function confirm() {
   const o = order.value
   if (!o || !hasInk.value || !signer.value.trim()) return
   const file = `${o.customer}-線上簽收-${signer.value.trim()}.png`
+  if (!store.signOff(o, `線上簽收，${signer.value.trim()}`, signer.value.trim(), file, true)) return
   store.addAttachment({ type: '出貨簽收', refNo: o.soNo, party: o.customer, fileName: file, sizeKb: 520 })
-  store.signOff(o, `線上簽收，${signer.value.trim()}`, signer.value.trim(), file)
   done.value = true
 }
-const items = computed(() => (shipment.value ? shipment.value.lines : order.value ? (order.value.licenses.length ? order.value.licenses.map((l) => ({ name: l.name, qty: l.qty })) : [{ name: order.value.product, qty: 1 }]) : []))
+/* 簽收清單：指定出貨單就列那張；沒指定就列這張 SO 待簽收的出貨單明細 */
+const items = computed(() => (shipment.value ? shipment.value.lines : order.value ? shipments.filter((x) => x.orderId === order.value!.id && x.status === '已出貨').flatMap((x) => x.lines).map((l) => ({ name: l.name, qty: l.qty })) : []))
 </script>
 
 <template>

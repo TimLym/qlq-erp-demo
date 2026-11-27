@@ -1,9 +1,18 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ArrowRight } from '@element-plus/icons-vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app'
-import { shipments, isGuarantee, dueToRequest, overduePay } from '../mock/data'
+import { orders, type Device, type Order } from '../mock/data'
+import { useTodoGroups, type TodoItem } from '../composables/useTodoGroups'
+import { useArActions } from '../composables/useArActions'
+import ApprovalDrawer from '../components/ApprovalDrawer.vue'
+import ShipmentDrawer from '../components/ShipmentDrawer.vue'
+import BillingRequestDialog from '../components/BillingRequestDialog.vue'
+import CollectNoticeDialog from '../components/CollectNoticeDialog.vue'
+import DeviceDrawer from '../components/DeviceDrawer.vue'
+import DeviceRegisterDialog from '../components/DeviceRegisterDialog.vue'
 import { YEAR, YEARS, depts, deptOf, repSummary, deptSummary, companySummary, type Dept, type Summary } from '../mock/performance'
+import { ElMessage } from 'element-plus'
 import { money, pct, dateTime } from '../utils/format'
 import KpiBars from '../components/KpiBars.vue'
 import KpiCard from '../components/KpiCard.vue'
@@ -65,66 +74,45 @@ const rateClass = (r: number) => (r >= 1 ? 'hit' : r >= 0.8 ? 'near' : 'low')
 /* 換示範身分時把選項歸零 */
 watch(() => store.currentUserId, () => { year.value = YEAR; scope.value = 'all'; chartKey.value = 'me' })
 
-/* ---------- 待辦：像收件匣一列一類，數字加上最急的一件，點整列到對應頁 ---------- */
-const TODAY = new Date('2026-10-08')
-const scopedSo = computed(() => new Set(store.scopedOrders.map((o) => o.soNo)))
-const waitingShipments = computed(() =>
-  shipments
-    .filter((s) => s.status === '已出貨' && scopedSo.value.has(s.soNo))
-    .map((s) => ({ s, days: Math.round((TODAY.getTime() - new Date(s.at).getTime()) / 86400000) }))
-    .sort((a, b) => b.days - a.days),
-)
-const expiring = computed(() => store.myExpiring)
-/* 預留貨 3 天內到期（到期自動釋放） */
-const holdsSoon = computed(() => store.myHoldsExpiring)
-/* 待送開票：到了預計開票日、還沒通知財務開票的期數（業務常口頭講沒送系統） */
-const toBill = computed(() =>
-  ['業務', '業務主管', '執行長'].includes(store.role)
-    ? store.scopedOrders.filter((o) => !isGuarantee(o)).flatMap((o) => dueToRequest(o, TODAY.toISOString().slice(0, 10)).map((m) => ({ o, m, i: o.milestones.indexOf(m) }))).sort((a, b) => (a.m.planInvoiceAt ?? '').localeCompare(b.m.planInvoiceAt ?? ''))
-    : [],
-)
-/* 逾期未收：過了預計付款日還沒收款的期數（業務追款、財務對帳） */
-const overdue = computed(() =>
-  ['業務', '業務主管', '執行長', '財務主管', '會計'].includes(store.role)
-    ? store.scopedOrders.filter((o) => !isGuarantee(o) && store.canSeeOrderMoney(o)).flatMap((o) => overduePay(o, TODAY.toISOString().slice(0, 10)).map((m) => ({ o, m }))).sort((a, b) => (a.m.planPayAt ?? '').localeCompare(b.m.planPayAt ?? ''))
-    : [],
-)
-/* 會計、財務主管：開票、收款在應收頁做，收件匣列帶到那裡 */
+/* ---------- 待辦：一類一組、一件一列（標題＋日期），點一件就在首頁打開抽屜或對話框處理 ---------- */
+const route = useRoute()
+const router = useRouter()
+const { groups: todoGroups } = useTodoGroups()
+const ar = useArActions()
 const arWork = computed(() => store.can('/accounting/ar', 'edit'))
-const toInvoice = computed(() => store.scopedOrders.filter((o) => !o.voidedAt).flatMap((o) => o.milestones.map((m, i) => ({ o, m, i }))).filter((x) => x.m.status === '已申請'))
-type InboxRow = { key: string; label: string; n: number; to: string; preview: string; urgent?: boolean }
-/* 收件匣只列目標頁有檢視權限的列，避免帶到「沒有權限」頁或先露出摘要 */
-const inbox = computed<InboxRow[]>(() => inboxAll.value.filter((r) => store.can(r.to)))
-const inboxAll = computed<InboxRow[]>(() => {
-  const pending = store.pendingForMe
-  const waiting = store.waitingOnOthers
-  const ship = waitingShipments.value[0]
-  const exp = expiring.value[0]
-  const md = store.unreadMentionDeals[0]
-  const mention = { key: 'mention', label: '提及我', n: store.unreadMentionTotal, to: md ? `/sales/pipeline?deal=${md.id}&tab=comments` : '/sales/pipeline', preview: md ? `${md.customer} ${md.product}，${store.unreadMentions(md.id).length} 則` : '' }
-  const dispatch = store.myTodos.filter((t) => t.kind === '派工')
-  /* 工程師當組長時也會收到派工代辦，一併算在工程支援 */
-  const engJobs = store.myTodos.filter((t) => t.kind === '工程' || (store.role === '工程師' && t.kind === '派工'))
-  if (store.role === '工程主管' || store.role === '工程師') {
-    return [
-      { key: 'dispatch', label: store.role === '工程主管' ? '待派工' : '工程支援', n: (store.role === '工程主管' ? dispatch : engJobs).length, to: '/engineering/services', preview: (store.role === '工程主管' ? dispatch : engJobs)[0]?.title ?? '', urgent: dispatch.some((t) => t.title.includes('急件')) },
-      mention,
-      { key: 'pending', label: '我待簽核', n: pending.length, to: '/approvals', preview: pending[0] ? `${pending[0].type}・${pending[0].title}` : '' },
-      { key: 'waiting', label: '等待他人', n: waiting.length, to: '/approvals/mine', preview: waiting[0] ? `${waiting[0].title}，在${waiting[0].route[waiting[0].currentStep]}手上` : '' },
-    ]
-  }
-  return [
-    ...(arWork.value ? [{ key: 'ar', label: '待開票', n: toInvoice.value.length, to: '/accounting/ar', preview: toInvoice.value[0] ? `${toInvoice.value[0].o.customer} ${toInvoice.value[0].o.soNo} 第 ${toInvoice.value[0].i + 1} 期` : '' }] : []),
-    { key: 'pending', label: '我待簽核', n: pending.length, to: '/approvals', preview: pending[0] ? `${pending[0].type}・${pending[0].title}` : '' },
-    { key: 'waiting', label: '等待他人', n: waiting.length, to: '/approvals/mine', preview: waiting[0] ? `${waiting[0].title}，在${waiting[0].route[waiting[0].currentStep]}手上` : '' },
-    mention,
-    { key: 'signoff', label: '等待簽收', n: waitingShipments.value.length, to: '/approvals/signoff', preview: ship ? `${ship.s.customer} 已等 ${ship.days} 天` : '', urgent: !!ship && ship.days > 14 },
-    ...(toBill.value.length || ['業務', '業務主管', '執行長'].includes(store.role) ? [{ key: 'bill', label: '待送開票', n: toBill.value.length, to: toBill.value.length === 1 ? `/sales/orders?so=${toBill.value[0]!.o.soNo}` : '/sales/orders', preview: toBill.value[0] ? `${toBill.value[0].o.customer} 第 ${toBill.value[0].i + 1} 期 ${toBill.value[0].m.label}，預計 ${(toBill.value[0].m.planInvoiceAt ?? '').slice(5).replace('-', '/')}` : '', urgent: toBill.value.length > 0 }] : []),
-    ...(holdsSoon.value.length ? [{ key: 'hold', label: '預留貨將到期', n: holdsSoon.value.length, to: '/inventory', preview: `${holdsSoon.value[0]!.sku} × ${holdsSoon.value[0]!.qty}，${holdsSoon.value[0]!.expiresAt!.slice(5).replace('-', '/')} 到期釋放`, urgent: true }] : []),
-    ...(overdue.value.length ? [{ key: 'overdue', label: '逾期未收', n: overdue.value.length, to: (arWork.value ? '/accounting/ar?view=逾期未收' : overdue.value.length === 1 ? `/sales/orders?so=${overdue.value[0]!.o.soNo}` : '/sales/orders?fin=逾期未收'), preview: `${overdue.value[0]!.o.customer} ${overdue.value[0]!.m.label}，${overdue.value[0]!.m.planPayAt!.slice(5).replace('-', '/')} 應收`, urgent: true }] : []),
-    { key: 'expiry', label: '到期', n: expiring.value.length, to: expiring.value.length === 1 && exp ? `/inventory/licenses?lic=${exp.l.id}` : '/inventory/licenses', preview: exp ? `${exp.o.customer} ${exp.l.name}，${exp.l.expires.slice(5).replace('-', '/')} 到期` : '', urgent: !!exp && exp.left < 0 },
-  ]
-})
+const openApproval = ref<string | null>(null)
+const signing = ref<Order | null>(null)
+const billing = ref<{ o: Order; i: number } | null>(null)
+const collecting = ref<Order | null>(null)
+const devOpen = ref<Device | null>(null)
+const devReg = ref<Device | null>(null)
+function act(x: TodoItem) {
+  const a = x.act
+  if (a.type === 'approval') openApproval.value = a.id
+  else if (a.type === 'ship') signing.value = orders.find((o) => o.id === a.s.orderId) ?? null
+  else if (a.type === 'bill') arWork.value ? ar.issue(a.o, a.i) : (billing.value = { o: a.o, i: a.i })
+  else if (a.type === 'collect') arWork.value ? ar.paid(a.o, a.i) : (collecting.value = a.o)
+  else if (a.type === 'license') devOpen.value = a.d
+  else if (a.type === 'reg') devReg.value = a.d
+  else router.push(a.to)
+}
+function onSigned(orderId: string, method: string, file: string) {
+  const o = orders.find((x) => x.id === orderId)
+  if (!o) return
+  if (!store.signOff(o, method, undefined, file)) return
+  ElMessage.success(`${o.customer} 已簽收（${method}）`)
+}
+/* 鈴鐺「待辦」點一件：帶 ?todo= 回首頁，直接打開那一件 */
+watch(
+  () => route.query.todo,
+  (k) => {
+    if (typeof k !== 'string') return
+    const x = todoGroups.value.flatMap((g) => g.items).find((i) => i.key === k)
+    router.replace({ query: {} })
+    if (x) act(x)
+  },
+  { immediate: true },
+)
 
 const expandedAnn = ref<string | null>(null)
 </script>
@@ -148,16 +136,16 @@ const expandedAnn = ref<string | null>(null)
     <div class="bottom">
       <section class="panel inbox-panel">
         <div class="panel-head"><h2>待辦</h2></div>
-        <ul class="inbox">
-          <li v-for="r in inbox" :key="r.key">
-            <RouterLink :to="r.to" class="row" :class="{ zero: !r.n }">
-              <span class="r-count num" :class="{ urgent: r.urgent }">{{ r.n }}</span>
-              <span class="r-label">{{ r.label }}</span>
-              <span class="r-preview muted">{{ r.n ? r.preview : '目前沒有' }}</span>
-              <el-icon class="r-chev"><ArrowRight /></el-icon>
-            </RouterLink>
-          </li>
-        </ul>
+        <div class="todo">
+          <div v-for="g in todoGroups" :key="g.key" class="t-group">
+            <h3 class="t-head">{{ g.label }}</h3>
+            <button v-for="x in g.items" :key="x.key" type="button" class="t-row" @click="act(x)">
+              <span class="t-title">{{ x.title }}</span>
+              <span class="t-at num" :class="{ late: x.late }">{{ x.at }}</span>
+            </button>
+            <p v-if="!g.items.length" class="t-empty muted">目前沒有</p>
+          </div>
+        </div>
       </section>
 
       <section class="panel ann-panel">
@@ -226,6 +214,13 @@ const expandedAnn = ref<string | null>(null)
         </TransitionGroup>
       </table>
     </section>
+
+    <ApprovalDrawer :approval-id="openApproval" @close="openApproval = null" @open-deal="(id) => router.push(`/sales/pipeline?deal=${id}`)" />
+    <ShipmentDrawer :order="signing" @close="signing = null" @signed="onSigned" />
+    <BillingRequestDialog :order="billing?.o ?? null" :index="billing?.i" @close="billing = null" />
+    <CollectNoticeDialog :order="collecting" @close="collecting = null" />
+    <DeviceDrawer :device="devOpen" @close="devOpen = null" />
+    <DeviceRegisterDialog :device="devReg" @close="devReg = null" />
   </div>
 </template>
 
@@ -251,7 +246,7 @@ const expandedAnn = ref<string | null>(null)
 .bottom .panel {
   display: flex;
   flex-direction: column;
-  height: 248px;
+  height: 340px;
   margin: 0;
   min-height: 0;
 }
@@ -261,80 +256,78 @@ const expandedAnn = ref<string | null>(null)
   padding: 10px 16px;
 }
 
-.inbox {
-  list-style: none;
-  margin: 0;
-  padding: 4px 8px 6px;
-  /* 待辦列數多於面板高度時在面板內捲動，不壓到下面的業績詳情 */
+.todo {
+  /* 待辦多於面板高度時在面板內捲動，不壓到下面的業績詳情 */
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  padding: 2px 8px 8px;
 }
 
-.row {
-  display: grid;
-  grid-template-columns: 34px 64px minmax(0, 1fr) 16px;
+.t-group {
+  padding: 6px 0;
+}
+
+.t-group + .t-group {
+  border-top: 1px solid var(--line);
+}
+
+.t-head {
+  display: flex;
   align-items: center;
-  gap: 10px;
-  height: 38px;
-  padding: 0 8px;
-  border-radius: 8px;
+  gap: 8px;
+  margin: 0;
+  padding: 4px 8px;
+  font-size: 14px;
+  font-weight: 600;
   color: var(--ink);
-  text-decoration: none;
-  transition: background 0.15s ease;
 }
 
-.row:hover,
-.row:focus-visible {
+.t-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 32px;
+  padding: 0 8px 0 20px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.t-row:hover,
+.t-row:focus-visible {
   background: var(--paper);
 }
 
-.r-count {
-  justify-self: center;
-  min-width: 30px;
-  padding: 1px 7px;
-  border-radius: 12px;
-  background: var(--teal-soft);
-  color: var(--teal-ink, var(--teal));
-  font-size: 14px;
-  font-weight: 700;
-  text-align: center;
-}
-
-.r-count.urgent {
-  background: var(--red-soft, #fde8e8);
-  color: var(--red);
-}
-
-.row.zero .r-count {
-  background: var(--surface-2);
-  color: var(--muted);
-}
-
-.r-label {
-  font-size: 14px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.row.zero .r-label {
-  font-weight: 500;
-  color: var(--muted);
-}
-
-.r-preview {
-  font-size: 12px;
+.t-title {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.r-chev {
+.t-at {
+  flex: none;
+  font-size: 13px;
   color: var(--muted);
 }
 
-.row:hover .r-chev {
-  color: var(--teal);
+.t-at.late {
+  color: var(--red);
+  font-weight: 600;
+}
+
+.t-empty {
+  margin: 0;
+  padding: 4px 8px 4px 20px;
+  font-size: 13px;
 }
 
 .anns {

@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { routing } from '../mock/routing'
-import { permMatrix, permLog, pageOf, isLocked, PERM_LEVELS, type PermLevel } from '../mock/permissions'
+import { permMatrix, permLog, pageOf, isLocked, PERM_LEVELS, featurePerms, FEATURE_PREFIX, type PermLevel, type FeatureKey } from '../mock/permissions'
 import { computed, ref } from 'vue'
 import { applyTheme, readSavedTheme, type ThemeId } from '../theme'
 import {
@@ -37,30 +37,36 @@ import {
   type User,
   type OrderLog,
   type Shipment,
-  type License,
+  devices,
+  contracts,
+  requiresRegistration,
+  REG_CHASE_DAYS,
+  type Device,
+  type ServiceContract,
+  type ContractType,
+  type ExpiryKey,
   customers,
   expiryKinds,
   natureOf,
-  addMonths,
   addDays,
   quoteTaxTotal,
   quoteTotal,
-  hasExpiryDate,
   stockHolds,
-  HOLD_TODAY,
+  TODAY,
   type StockHold,
   engGroups,
   isIdle,
   stageIdleDays,
-  IDLE_TODAY,
   isOrderClosed,
   shipments,
   orderLinesFromQuote,
   isGuarantee,
   type GuaranteeReason,
   type PurchaseOrder,
+  type Milestone,
 } from '../mock/data'
 import { canAccept, deployTickets } from '../utils/execProgress'
+import { localToday } from '../utils/format'
 
 function readJson<T>(key: string, fallback: T): T {
   try {
@@ -86,7 +92,7 @@ export interface Delegate {
 }
 
 /* 通知分類：鈴鐺下拉與通知中心共用的頁簽 */
-export const NOTIFY_CATS = ['全部', '簽核', '提及與留言', '訂單與財務', '工程'] as const
+export const NOTIFY_CATS = ['全部', '簽核', '提及', '訂單與財務', '工程'] as const
 export type NotifyCat = (typeof NOTIFY_CATS)[number]
 /** 右下角重要通知卡：輪到我簽、被退回、被提及 */
 export interface ImportantItem {
@@ -172,6 +178,16 @@ export const useAppStore = defineStore('app', () => {
     permLog.unshift({ at: new Date().toISOString(), by: currentUser.value.name, role: r, path, from, to })
   }
 
+  /* 功能權限（矩陣頁「功能權限」區）：登錄序號／金鑰、看完整授權金鑰 */
+  const canFeature = (key: FeatureKey) => featurePerms[key].includes(role.value)
+  function setFeature(key: FeatureKey, r: Role, on: boolean) {
+    if (!['執行長', '系統管理員'].includes(role.value)) return
+    const has = featurePerms[key].includes(r)
+    if (has === on) return
+    featurePerms[key] = on ? [...featurePerms[key], r] : featurePerms[key].filter((x) => x !== r)
+    permLog.unshift({ at: new Date().toISOString(), by: currentUser.value.name, role: r, path: FEATURE_PREFIX + key, from: has ? 'edit' : 'none', to: on ? 'edit' : 'none' })
+  }
+
   const todos = ref<Todo[]>(seedTodos.map((t) => ({ ...t })))
   const approvals = ref<Approval[]>(seedApprovals.map((a) => ({ ...a, history: [...a.history] })))
   const notifications = ref<Notification[]>(seedNotifications.map((n) => ({ ...n })))
@@ -211,6 +227,13 @@ export const useAppStore = defineStore('app', () => {
   const submittedByMe = computed(() => approvals.value.filter((a) => a.submitterId === currentUserId.value))
   /** 我送出、還在等別人簽的 */
   const waitingOnOthers = computed(() => submittedByMe.value.filter((a) => a.status === '待簽核'))
+  /** 我送出、被退回、還沒從原單據重送的（同類型同單號有較新的送審就算已重送）：輪到我處理，列在我待簽核 */
+  const returnedToMe = computed(() =>
+    submittedByMe.value.filter(
+      (a) => a.status === '已退回' && !approvals.value.some((b) => b.id !== a.id && b.type === a.type && b.refNo === a.refNo && Date.parse(b.submittedAt) > Date.parse(a.submittedAt)),
+    ),
+  )
+  const returnNote = (a: Approval) => [...a.history].reverse().find((h) => h.action === '退回')
 
   /* 我的最愛：存瀏覽器，正式版存 core 個人偏好 */
   const favorites = ref<string[]>(readJson(`erp.fav.${currentUserId.value}`, []))
@@ -264,9 +287,9 @@ export const useAppStore = defineStore('app', () => {
     return 'none'
   }
   const scopedDeals = computed(() => deals.filter((d) => accessOf(d) !== 'none'))
-  /* 業務看自己的；工程主管、工程師看自己參與案件的 SO（派工在 SO 做）；其他角色看全部 */
+  /* 業務看自己的；業務主管看本事業部與被加入的（和商機一致）；工程主管、工程師看自己參與案件的 SO（派工在 SO 做）；其他角色看全部 */
   const scopedOrders = computed(() =>
-    role.value === '業務'
+    role.value === '業務' || role.value === '業務主管'
       ? orders.filter((o) => { if (o.owner === currentUser.value.name) return true; const d = deals.find((x) => x.id === o.dealId); return !!d && accessOf(d) !== 'none' })
       : ['工程主管', '工程師'].includes(role.value)
         ? orders.filter((o) => { const d = deals.find((x) => x.id === o.dealId); return !!d && accessOf(d) !== 'none' })
@@ -499,16 +522,15 @@ export const useAppStore = defineStore('app', () => {
     if (left >= -rule.graceDays) return '寬限中'
     return '已失效'
   }
-  /* 授權狀態：剩餘天數、到期狀態、原廠規則、續約窗口、既有續約商機；授權到期頁與授權抽屜共用（Demo 以 2026-10-08 為今天） */
-  const LICENSE_TODAY = new Date('2026-10-08')
-  function licenseStatus(o: Order, l: License) {
-    /* 未起算（工程還沒確認起算日）沒有剩餘天數：排在最後、不提醒 */
-    const left = hasExpiryDate(l) ? Math.round((new Date(l.expires).getTime() - LICENSE_TODAY.getTime()) / 86400000) : Number.POSITIVE_INFINITY
-    const rule = ruleForSku(l.sku)
+  const daysLeft = (ymd: string) => Math.round((new Date(ymd).getTime() - new Date(TODAY).getTime()) / 86400000)
+  /* 授權設備的原廠續約規則、續約窗口、既有續約商機（設備抽屜用） */
+  function licenseStatus(d: Device) {
+    const o = orders.find((x) => x.id === d.orderId)
+    const left = d.expires ? daysLeft(d.expires) : Number.POSITIVE_INFINITY
+    const rule = ruleForSku(d.sku)
     const win = renewalWindow(left, rule)
-    const state: '已到期' | '即將到期' | '有效' = left < 0 ? '已到期' : left <= rule.remindDays ? '即將到期' : '有效'
     const notice = left > rule.noticeBefore ? `${rule.noticeBefore} 天前原廠通知客戶` : left >= 0 ? '原廠已通知客戶' : rule.noticeAfter && left >= -rule.noticeAfter ? `過期 ${rule.noticeAfter} 天原廠再通知` : ''
-    return { left, rule, win, state, notice, renewal: activeRenewalOf(o.dealId) }
+    return { left, rule, win, notice, renewal: o ? activeRenewalOf(o.dealId) : undefined }
   }
   /* ---------- 預留貨：業務申請、採購核准（可縮短天數）、到期自動釋放 ---------- */
   const holdAvail = (sku: string) => stock.filter((x) => x.sku === sku).reduce((n, x) => n + x.qty - x.reserved, 0)
@@ -546,7 +568,7 @@ export const useAppStore = defineStore('app', () => {
     h.allocs = allocs
     h.approvedAt = new Date().toISOString()
     h.approver = currentUser.value.name
-    h.expiresAt = addDays(HOLD_TODAY, days)
+    h.expiresAt = addDays(TODAY, days)
     todos.value = todos.value.filter((t) => !(t.route === '/inventory' && t.refNo === h.dealNo && t.title.includes(h.sku)))
     notifications.value.unshift({ id: `n-${Date.now()}-hold`, kind: '系統', text: `預留貨核准：${h.sku} × ${h.qty} 保留到 ${h.expiresAt}`, at: h.approvedAt, read: false, forRoles: ['業務'], forUserIds: [h.requesterId] })
     return true
@@ -568,8 +590,8 @@ export const useAppStore = defineStore('app', () => {
     h.status = '已釋放'
     h.note = note
   }
-  /* 到期自動釋放（示範資料以 HOLD_TODAY 為今天；過了保留日才釋放） */
-  stockHolds.filter((h) => h.status === '保留中' && h.expiresAt && h.expiresAt < HOLD_TODAY).forEach((h) => releaseHold(h, '到期自動釋放'))
+  /* 到期自動釋放（示範資料以 TODAY 為今天；過了保留日才釋放） */
+  stockHolds.filter((h) => h.status === '保留中' && h.expiresAt && h.expiresAt < TODAY).forEach((h) => releaseHold(h, '到期自動釋放'))
   /* SO 成立（含保證單轉正式）：商機保留中的庫存轉給這張 SO，回傳各料號轉入的數量 */
   function transferHolds(dealId: string, soNo: string): Map<string, number> {
     const moved = new Map<string, number>()
@@ -584,39 +606,199 @@ export const useAppStore = defineStore('app', () => {
     return moved
   }
   /** 我的預留貨：3 天內到期 */
-  const myHoldsExpiring = computed(() => stockHolds.filter((h) => h.status === '保留中' && h.requesterId === currentUserId.value && !!h.expiresAt && h.expiresAt <= addDays(HOLD_TODAY, 3)))
+  const myHoldsExpiring = computed(() => stockHolds.filter((h) => h.status === '保留中' && h.requesterId === currentUserId.value && !!h.expiresAt && h.expiresAt <= addDays(TODAY, 3)))
 
-  /* 授權起算：驗收或工程上授權後由工程輸入實際起算日，回寫到期日 */
-  function setLicenseStart(o: Order, l: License, start: string) {
-    if (!start || !l.months) return
-    l.start = start
-    l.expires = addMonths(start, l.months)
-    logOrder(o, '執行', `${l.kind} ${l.name} 起算 ${start}，到期 ${l.expires}`)
+  /* ---------- 到期管控：設備（保固、授權）與服務合約（照現行 ERP，11/25 定案） ---------- */
+  const scopedOrderIds = computed(() => new Set(scopedOrders.value.map((o) => o.id)))
+  /* 資料層權限：畫面擋了之外，動作本身再檢查一次（換身分、從別的入口呼叫都擋得住） */
+  const salesOps = (o: Order) =>
+    can('/sales/orders', 'edit') && scopedOrderIds.value.has(o.id) && (['業務主管', '執行長'].includes(role.value) || (role.value === '業務' && o.owner === currentUser.value.name))
+  const arOps = (o: Order) => can('/accounting/ar', 'edit') && scopedOrderIds.value.has(o.id)
+  const scopedDevices = computed(() => devices.filter((d) => scopedOrderIds.value.has(d.orderId)))
+  /* 合約：關聯 SO 的照 SO 範圍；沒關聯 SO 的，業務只看自己的，工程看不到 */
+  const scopedContracts = computed(() =>
+    contracts.filter((c) =>
+      c.orderId ? scopedOrderIds.value.has(c.orderId) : role.value === '業務' ? c.ownerId === currentUserId.value : !['工程主管', '工程師'].includes(role.value),
+    ),
+  )
+  const devicesOf = (o: Order) => devices.filter((d) => d.orderId === o.id)
+  const contractsOf = (o: Order) => contracts.filter((c) => c.orderId === o.id)
+
+  type ExpiryRow = { key: string; kind: ExpiryKey; name: string; customer: string; soNo?: string; orderId?: string; owner: string; expires: string; left: number; device?: Device; contract?: ServiceContract }
+  /* 到期提醒：已登錄到期日的設備＋生效中的合約，依剩餘天數排 */
+  const expiryRows = computed<ExpiryRow[]>(() =>
+    [
+      ...scopedDevices.value
+        .filter((d) => !!d.expires)
+        .map((d) => ({ key: d.id, kind: (d.kind === '硬體' ? '保固' : '授權') as ExpiryKey, name: d.serial ? `${d.name}（${d.serial}）` : d.name, customer: d.customer, soNo: d.soNo, orderId: d.orderId, owner: orders.find((o) => o.id === d.orderId)?.owner ?? '', expires: d.expires!, left: daysLeft(d.expires!), device: d })),
+      ...scopedContracts.value
+        .filter((c) => c.status === '生效')
+        .map((c) => ({ key: c.id, kind: c.type as ExpiryKey, name: `${c.contractNo} ${c.lines[0]?.name ?? c.type}`, customer: c.customer, soNo: c.soNo, orderId: c.orderId, owner: c.owner, expires: c.end, left: daysLeft(c.end), contract: c })),
+    ].sort((a, b) => a.left - b.left),
+  )
+  /* 待註冊設備：送達後還沒登錄的；超過 REG_CHASE_DAYS 天算逾期 */
+  const pendingDevices = computed(() =>
+    scopedDevices.value
+      .filter((d) => !d.registeredAt)
+      .map((d) => ({ d, days: -daysLeft(d.deliveredAt) }))
+      .sort((a, b) => b.days - a.days)
+      .map((x) => ({ ...x, overdue: x.days > REG_CHASE_DAYS })),
+  )
+
+  let deviceSeq = devices.length
+  /* 送達客戶時產生待註冊設備：只有料號勾「出貨後需工程師登錄」的；硬體一台一筆，授權一份一筆（數量照送達數） */
+  function createDevicesOnDelivery(o: Order, sku: string, name: string, qty: number, at: string, source: string) {
+    if (!requiresRegistration[sku] || qty <= 0) return
+    const internal = (o.lines ?? []).flatMap((x) => x.internal).find((x) => x.intSku === sku)
+    const kind: Device['kind'] = internal ? (internal.nature === '授權' ? '授權' : '硬體') : natureOf({ extName: name, intSku: sku }) === '授權' ? '授權' : '硬體'
+    const base = { orderId: o.id, soNo: o.soNo, customer: o.customer, sku, name, kind, deliveredAt: at, source }
+    const stamp = Date.now()
+    /* 編號用流水號：同一次簽收多個料號會在同一毫秒內連續產生 */
+    const nextId = () => `dev-${o.id}-${++deviceSeq}`
+    if (kind === '授權') devices.push({ id: nextId(), ...base, qty })
+    else for (let i = 0; i < qty; i++) devices.push({ id: nextId(), ...base, qty: 1 })
+    notifications.value.unshift({ id: `n-${stamp}-reg-${sku}`, kind: '系統', text: `${o.customer} ${o.soNo}：${name} ${qty} 已送達，待工程師登錄${kind === '授權' ? '金鑰' : '序號'}與到期日`, at: new Date().toISOString(), read: false, forRoles: ['工程主管'] })
   }
-  /* 到期日只在到期項目抽屜改，改了寫一筆流程紀錄 */
-  function setLicenseExpiry(o: Order, l: License, value: string) {
-    if (!value || value === l.expires) return
-    logOrder(o, '執行', `${l.kind} ${l.name} 到期日 ${l.expires} 改為 ${value}`)
-    l.expires = value
+  /* 工程師登錄：硬體填序號＋保固到期，授權填金鑰＋授權到期（可選填裝在哪一台） */
+  function registerDevice(d: Device, f: { serial?: string; licenseKey?: string; linkedSerial?: string; expires: string }): boolean {
+    if (!canFeature('registerDevice') || !scopedOrderIds.value.has(d.orderId)) return false
+    const id = d.kind === '硬體' ? f.serial?.trim() : f.licenseKey?.trim()
+    if (!id || !/^\d{4}-\d{2}-\d{2}$/.test(f.expires)) return false
+    const was = !!d.registeredAt
+    if (d.kind === '硬體') d.serial = id
+    else {
+      d.licenseKey = id
+      d.linkedSerial = f.linkedSerial?.trim() || undefined
+    }
+    /* 續約後到期日改了：上一輪的「已通知客戶」清掉，下一輪重新提醒 */
+    if (d.expires !== f.expires) {
+      d.customerNotifiedAt = undefined
+      d.customerNotifiedBy = undefined
+      d.customerNotifyNote = undefined
+    }
+    d.expires = f.expires
+    d.registeredAt = localToday()
+    d.registeredBy = currentUser.value.name
+    const o = orders.find((x) => x.id === d.orderId)
+    if (o) logOrder(o, '執行', `${was ? '更新' : '登錄'}${d.kind === '硬體' ? '設備' : '授權'} ${d.name}${d.kind === '硬體' ? `（序號 ${id}）` : ''}，${d.kind === '硬體' ? '保固' : '授權'}到期 ${f.expires}`)
+    return true
   }
-  /* 建立續約商機（結案 SO 右上角「續約」）：已有進行中的就回傳它；續約項目預設帶原 SO 全部授權 */
+
+  /* 合約：負責業務、業務主管、執行長能建與操作；業務只能動自己的 */
+  const canEditContract = (c?: Pick<ServiceContract, 'ownerId'>) =>
+    can('/inventory/licenses', 'edit') && (['業務主管', '執行長'].includes(role.value) || (role.value === '業務' && (!c || c.ownerId === currentUserId.value)))
+  /* SO 裡性質是維護合約／服務合約的對外項次：建合約時帶入（金額＝未稅單價 × 數量），也用來判斷缺合約 */
+  function contractLinesFor(o: Order): { name: string; amount: number; type: ContractType }[] {
+    return (o.lines ?? [])
+      .map((it) => ({ it, n: it.internal.find((x) => x.nature === '維護合約' || x.nature === '服務合約')?.nature }))
+      .filter((x) => !!x.n)
+      .map(({ it, n }) => ({ name: it.name, amount: Math.round(it.unitPrice * it.qty), type: (n === '維護合約' ? '硬體維護' : '顧問') as ContractType }))
+  }
+  const missingContract = (o: Order) => !o.voidedAt && contractLinesFor(o).length > 0 && !contracts.some((c) => c.orderId === o.id && c.status !== '已終止')
+  /* 首頁待辦「缺服務合約」：業務看自己的，主管與執行長看範圍內 */
+  const ordersMissingContract = computed(() =>
+    ['業務', '業務主管', '執行長'].includes(role.value) ? scopedOrders.value.filter((o) => missingContract(o) && (role.value !== '業務' || o.owner === currentUser.value.name)) : [],
+  )
+  function nextContractNo() {
+    const y = new Date().getFullYear()
+    const n = contracts.filter((c) => c.contractNo.startsWith(`CON-${y}-`)).map((c) => Number(c.contractNo.slice(-4))).reduce((m, x) => Math.max(m, x), 0) + 1
+    return `CON-${y}-${String(n).padStart(4, '0')}`
+  }
+  type ContractForm = Pick<ServiceContract, 'type' | 'customer' | 'start' | 'end' | 'amount' | 'lines'> & { orderId?: string; file?: string; note?: string }
+  /* 關聯的 SO 要在自己的範圍內、客戶相同 */
+  const linkableOrder = (f: ContractForm) => {
+    if (!f.orderId) return { ok: true, o: undefined }
+    const o = scopedOrders.value.find((x) => x.id === f.orderId)
+    return { ok: !!o && o.customer === f.customer.trim() && !o.voidedAt, o }
+  }
+  function createContract(f: ContractForm): ServiceContract | undefined {
+    const link = linkableOrder(f)
+    if (!link.ok) return undefined
+    const o = link.o
+    const ownerId = o ? (ownerIdOf(o) ?? currentUserId.value) : currentUserId.value
+    if (!canEditContract({ ownerId }) || !f.customer.trim()) return undefined
+    const c: ServiceContract = {
+      id: `c-${Date.now()}`,
+      contractNo: nextContractNo(),
+      type: f.type,
+      customer: f.customer.trim(),
+      orderId: o?.id,
+      soNo: o?.soNo,
+      ownerId,
+      owner: users.find((u) => u.id === ownerId)?.name ?? currentUser.value.name,
+      start: f.start,
+      end: f.end,
+      amount: f.amount,
+      file: f.file?.trim() || undefined,
+      lines: f.lines.filter((l) => l.name.trim()).map((l) => ({ name: l.name.trim(), amount: l.amount })),
+      status: '草稿',
+      note: f.note?.trim() || undefined,
+      createdAt: new Date().toISOString(),
+    }
+    contracts.unshift(c)
+    if (o) logOrder(o, '合約', `建立服務合約 ${c.contractNo}（${c.type}，草稿）`)
+    return c
+  }
+  function updateContract(c: ServiceContract, f: ContractForm): boolean {
+    if (c.status !== '草稿' || !canEditContract(c)) return false
+    const link = linkableOrder(f)
+    if (!link.ok) return false
+    const o = link.o
+    Object.assign(c, { type: f.type, customer: f.customer.trim(), orderId: o?.id, soNo: o?.soNo, start: f.start, end: f.end, amount: f.amount, file: f.file?.trim() || undefined, note: f.note?.trim() || undefined, lines: f.lines.filter((l) => l.name.trim()) })
+    return true
+  }
+  /* 啟用：起訖、金額、附件都要有；生效後到期才會進提醒 */
+  const contractReady = (c: ServiceContract) => !!c.start && !!c.end && c.start <= c.end && c.amount > 0 && !!c.file
+  function activateContract(c: ServiceContract): boolean {
+    if (c.status !== '草稿' || !canEditContract(c) || !contractReady(c)) return false
+    c.status = '生效'
+    c.activatedAt = new Date().toISOString()
+    const o = c.orderId ? orders.find((x) => x.id === c.orderId) : undefined
+    if (o) logOrder(o, '合約', `服務合約 ${c.contractNo} 生效（${c.start} ～ ${c.end}）`)
+    return true
+  }
+  function terminateContract(c: ServiceContract, reason: string): boolean {
+    if (c.status !== '生效' || !canEditContract(c) || !reason.trim()) return false
+    c.status = '已終止'
+    c.terminateReason = reason.trim()
+    c.terminatedAt = new Date().toISOString()
+    const o = c.orderId ? orders.find((x) => x.id === c.orderId) : undefined
+    if (o) logOrder(o, '合約', `服務合約 ${c.contractNo} 終止：${c.terminateReason}`)
+    return true
+  }
+
+  /* 續約可勾的項目：原 SO 已登錄到期日的設備（續授權、延保）與生效中的合約 */
+  function renewalSources(o: Order) {
+    const q = quotes.find((x) => x.id === o.quoteId)
+    const priceOf = (sku: string) => {
+      const line = q?.lines.find((y) => y.intSku === sku)
+      return q?.items.find((i) => i.no === line?.itemNo)?.unitPrice ?? 0
+    }
+    return [
+      ...devicesOf(o)
+        .filter((d) => !!d.expires)
+        .map((d) => ({ id: d.id, label: `${d.kind === '硬體' ? '延保' : '授權'}　${d.name}${d.serial ? `（${d.serial}）` : ''} × ${d.qty}（${d.expires} 到期）`, sku: d.sku, name: d.name, qty: d.qty, expires: d.expires!, estimate: Math.round(priceOf(d.sku) * d.qty), device: d as Device | undefined, contract: undefined as ServiceContract | undefined })),
+      ...contractsOf(o)
+        .filter((c) => c.status === '生效')
+        .map((c) => ({ id: c.id, label: `合約　${c.contractNo} ${c.type}（${c.end} 到期）`, sku: c.contractNo, name: `${c.type} ${c.lines[0]?.name ?? ''}`.trim(), qty: 1, expires: c.end, estimate: c.amount, device: undefined as Device | undefined, contract: c as ServiceContract | undefined })),
+    ]
+  }
+
+  /* 建立續約商機（結案 SO 右上角「續約」）：已有進行中的就回傳它；續約項目預設帶原 SO 已登錄的設備與生效中的合約 */
   function createRenewalDeal(o: Order): { deal?: Deal; existing?: Deal } {
     const existing = activeRenewalOf(o.dealId)
     if (existing) return { existing }
+    if (!salesOps(o)) return {}
     const orig = deals.find((d) => d.id === o.dealId)
     const c = customers.find((x) => x.name === o.customer)
     const now = new Date()
-    const ymd = now.toISOString().slice(0, 10)
+    const ymd = localToday(now)
     const seq = deals.filter((d) => d.dealNo.includes(ymd.slice(5, 7) + ymd.slice(8, 10))).length + 1
-    const dated = o.licenses.filter(hasExpiryDate)
-    const earliest = [...dated.map((l) => l.expires)].sort()[0]
-    /* 預估金額：原 SO 報價單裡這些授權項次的單價 × 授權數量；對不到就 0，由業務填 */
-    const q = quotes.find((x) => x.id === o.quoteId)
-    const est = o.licenses.reduce((sum, l) => {
-      const line = q?.lines.find((y) => y.intSku === l.sku)
-      const item = line ? q?.items.find((i) => i.no === line.itemNo) : undefined
-      return sum + (item ? Math.round(item.unitPrice * l.qty) : 0)
-    }, 0)
+    const src = renewalSources(o)
+    const earliest = [...src.map((x) => x.expires)].sort()[0]
+    /* 預估金額：設備用原報價單該料號單價 × 數量，合約用合約金額；對不到就 0，由業務填 */
+    const est = src.reduce((sum, x) => sum + x.estimate, 0)
+    const hasContract = src.some((x) => x.contract)
     const d: Deal = {
       id: `d-${now.getTime()}`,
       dealNo: `D-${ymd.slice(0, 4)}-${ymd.slice(5, 7)}${ymd.slice(8, 10)}-${String(seq).padStart(3, '0')}`,
@@ -624,10 +806,10 @@ export const useAppStore = defineStore('app', () => {
       customerDept: orig?.customerDept ?? c?.depts[0]?.name ?? '資訊部',
       via: orig?.via ?? '直接交易',
       endUser: orig?.endUser,
-      kind: o.licenses[0]?.kind === '服務合約' ? '服務' : o.licenses[0]?.kind === '維護合約' || o.licenses[0]?.kind === '保固' ? '維護' : '授權',
+      kind: hasContract ? (src.some((x) => x.contract && ['顧問', '駐點'].includes(x.contract.type)) ? '服務' : '維護') : src.some((x) => x.device?.kind === '授權') ? '授權' : '維護',
       renewalOfDealId: o.dealId,
       renewalReason: '到期續簽',
-      renewalItems: dated.map((l) => l.id),
+      renewalItems: src.map((x) => x.id),
       ownerId: users.find((u) => u.name === o.owner)?.id ?? currentUserId.value,
       owner: o.owner,
       dept: orig?.dept ?? currentUser.value.dept,
@@ -667,31 +849,32 @@ export const useAppStore = defineStore('app', () => {
 
   /* 客戶簽收出貨單：四個入口（訂單抽屜、簽核中心等待簽收、出貨單頁、客戶線上簽收）共用。
    * 簽收是交貨證明（公司倉的貨簽了才算到客戶），不是驗收；整案驗收另由業務按（acceptOrder） */
-  function signOff(o: Order, method: string, by?: string, file?: string) {
+  /* external：客戶從線上簽收連結簽（沒有登入身分），不檢查內部權限 */
+  function signOff(o: Order, method: string, by?: string, file?: string, external = false): boolean {
+    if (!external && !(salesOps(o) || (can('/approvals/signoff', 'edit') && scopedOrderIds.value.has(o.id)))) return false
     const now = new Date()
     const signed = shipments.filter((s) => s.orderId === o.id && s.status === '已出貨')
+    if (!signed.length) return false
     signed.forEach((s) => {
       s.status = '已簽收'
-      s.signedAt = now.toISOString().slice(0, 10)
+      s.signedAt = localToday(now)
       s.method = method
       s.signFile = file
     })
     todos.value = todos.value.filter((t) => !(t.kind === '簽收' && t.refNo === o.soNo))
     logOrder(o, '執行', `出貨單 ${signed.map((x) => x.shipNo).join('、')} 客戶簽收（${method}）`, by)
+    signed.forEach((sh) => sh.lines.filter((l) => l.qty > 0).forEach((l) => createDevicesOnDelivery(o, l.sku, l.name, l.qty, sh.signedAt!, sh.shipNo)))
     notifications.value.unshift({ id: `n-${now.getTime()}-signed`, kind: '系統', text: `${o.customer} 已簽收 ${o.soNo} 出貨單（${method}）`, at: now.toISOString(), read: false, forRoles: ['業務', '業務主管'], forUserIds: ownerIdOf(o) ? [ownerIdOf(o)!] : undefined })
+    return true
   }
 
-  /* 整案驗收：貨都到客戶、工程 100% 才能按（canAccept）；附客戶驗收單。保固、維護、服務合約從驗收日起算；授權由工程確認起算日 */
+  /* 整案驗收：貨都到客戶、工程 100% 才能按（canAccept）；附客戶驗收單。不回寫到期日（保固、授權由工程師登錄，合約起訖在合約上填） */
   function acceptOrder(o: Order, date: string, file: string): boolean {
     if (!canAccept(o).ok || !file.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false
     if (!['業務', '業務主管', '執行長'].includes(role.value) || (role.value === '業務' && o.owner !== currentUser.value.name) || !can('/sales/orders', 'edit')) return false
     o.acceptedAt = date
     o.acceptFile = file.trim()
     o.acceptedBy = currentUser.value.name
-    o.licenses.filter((l) => !l.start && l.months && l.kind !== '授權').forEach((l) => {
-      l.start = date
-      l.expires = addMonths(date, l.months!)
-    })
     attachments.value.unshift({ id: `f-${Date.now()}-acc`, type: '驗收單', refNo: o.soNo, party: o.customer, fileName: o.acceptFile, uploader: currentUser.value.name, at: new Date().toISOString(), sizeKb: 512, scan: '通過', hash: '—' })
     logOrder(o, '執行', `整案驗收（驗收日 ${date}，附客戶驗收單 ${o.acceptFile}）${isOrderClosed(o) ? '，訂單結案' : ''}`)
     notifications.value.unshift({ id: `n-${Date.now()}-acc`, kind: '系統', text: `${o.customer} ${o.soNo} 已完成整案驗收（${date}）`, at: new Date().toISOString(), read: false, forRoles: ['業務主管', '會計', '財務主管'] })
@@ -701,11 +884,11 @@ export const useAppStore = defineStore('app', () => {
   /* 業務通知會計收款／催收：只能通知已開票、還沒收款的期數；入帳仍由會計在應收頁做 */
   function requestCollect(o: Order, idxs: number[], note: string): boolean {
     const ok = idxs.filter((i) => o.milestones[i]?.status === '已開票')
-    if (!ok.length || !can('/sales/orders', 'edit')) return false
+    if (!ok.length || !salesOps(o)) return false
     const now = new Date()
     ok.forEach((i) => {
       const m = o.milestones[i]!
-      m.collectRequestedAt = now.toISOString().slice(0, 10)
+      m.collectRequestedAt = localToday(now)
       m.collectNote = note.trim() || undefined
     })
     const what = ok.map((i) => `第 ${i + 1} 期`).join('、')
@@ -726,11 +909,11 @@ export const useAppStore = defineStore('app', () => {
     todos.value.unshift({ id: prev?.id ?? `t-${now.getTime()}-col`, kind: '付款', title: `收款／催收：${o.customer} ${o.soNo} ${idx.map((i) => `第 ${i + 1} 期`).join('、')}`, refNo: o.soNo, due: new Date(now.getTime() + 3 * 86400000).toISOString().slice(0, 10), forRoles: ['會計'], route: `/accounting/ar?so=${encodeURIComponent(o.soNo)}`, createdAt: now.toISOString() })
   }
 
-  /* 直送客戶的 PO 項次：採購登記送達（可附送達證明），送達量即算到客戶；授權項次登錄到期項目（待起算） */
+  /* 直送客戶的 PO 項次：採購登記送達（可附送達證明），送達量即算到客戶；需登錄的料號產生待註冊設備 */
   function deliverDirect(po: PurchaseOrder, lineNo: number, qty: number, proof?: string): boolean {
     const l = po.lines.find((x) => x.no === lineNo)
     if (!l || l.route !== '直送' || po.status === '待核准' || qty <= 0 || qty > l.qty - (l.delivered ?? 0)) return false
-    const ymd = new Date().toISOString().slice(0, 10)
+    const ymd = localToday()
     l.delivered = (l.delivered ?? 0) + qty
     l.deliveredAt = ymd
     l.deliveryProof = proof?.trim() || undefined
@@ -741,9 +924,7 @@ export const useAppStore = defineStore('app', () => {
     }
     const o = orders.find((x) => x.id === po.orderId || x.soNo === po.soNo)
     if (o) {
-      const q = quotes.find((x) => x.id === o.quoteId)
-      const ql = q?.lines.find((x) => x.intSku === l.intSku)
-      if (ql && natureOf(ql) === '授權' && !o.licenses.some((x) => x.sku === l.intSku)) o.licenses.push({ id: `lic-${Date.now()}`, kind: '授權', sku: l.intSku, name: l.extName, qty: l.qty, months: ql.months, expires: '—' })
+      createDevicesOnDelivery(o, l.intSku, l.extName, qty, ymd, `PO ${po.poNo}`)
       logOrder(o, '執行', `PO ${po.poNo} ${l.extName} 直送客戶 ${qty}${proof?.trim() ? `（送達證明 ${proof.trim()}）` : ''}`)
       notifications.value.unshift({ id: `n-${Date.now()}-dlv`, kind: '系統', text: `${o.customer} ${o.soNo}：${l.extName} ${qty} 已直送到客戶`, at: new Date().toISOString(), read: false, forRoles: ['業務'], forUserIds: ownerIdOf(o) ? [ownerIdOf(o)!] : undefined })
     }
@@ -767,30 +948,33 @@ export const useAppStore = defineStore('app', () => {
   }
 
   /* 重新簽收：同一張出貨單換一份簽收檔（iPad／連結／掃描都可以），舊附件作廢、寫一筆流程紀錄 */
-  function resign(o: Order, s: Shipment, method: string, by?: string, file?: string) {
+  function resign(o: Order, s: Shipment, method: string, by?: string, file?: string): boolean {
+    if (!salesOps(o) || s.orderId !== o.id || s.status !== '已簽收') return false
     const old = attachments.value.find((a) => a.type === '出貨簽收' && a.refNo === o.soNo && a.fileName === s.signFile && !a.voided)
     if (old && old.fileName !== file) old.voided = true
     s.status = '已簽收'
-    s.signedAt = new Date().toISOString().slice(0, 10)
+    s.signedAt = localToday()
     s.method = method
     s.signFile = file
     logOrder(o, '執行', `出貨單 ${s.shipNo} 重新簽收（${method}）`, by)
+    return true
   }
 
   /* 請款、開票、收款：業務申請 → 會計開票（填發票號碼）→ 收款沖帳；每一步都通知業務，全部收款且已簽收就結案 */
-  function requestBilling(o: Order, idx: number) {
+  function requestBilling(o: Order, idx: number): boolean {
     const m = o.milestones[idx]
-    if (!m || m.status !== '待請款' || !m.planInvoiceAt || !m.planPayAt) return
+    if (!m || m.status !== '待請款' || !m.planInvoiceAt || !m.planPayAt || !salesOps(o)) return false
     const now = new Date()
     m.status = '已申請'
-    m.requestedAt = now.toISOString().slice(0, 10)
+    m.requestedAt = localToday(now)
     logOrder(o, '財務', `第 ${idx + 1} 期「${m.label}」申請請款`)
     todos.value.unshift({ id: `t-${now.getTime()}-inv`, kind: '付款', title: `開立發票：${o.customer} ${o.soNo} 第 ${idx + 1} 期 ${m.label}（${m.amount.toLocaleString()}）`, refNo: o.soNo, due: new Date(now.getTime() + 3 * 86400000).toISOString().slice(0, 10), forRoles: ['會計'], route: '/accounting/ar', createdAt: now.toISOString() })
     notifications.value.unshift({ id: `n-${now.getTime()}-inv`, kind: '系統', text: `${currentUser.value.name} 申請請款：${o.customer} ${o.soNo} 第 ${idx + 1} 期 ${m.label}`, at: now.toISOString(), read: false, forRoles: ['會計', '財務主管'] })
+    return true
   }
   function returnBilling(o: Order, idx: number, reason: string): boolean {
     const m = o.milestones[idx]
-    if (!m || m.status !== '已申請' || !reason.trim() || !can('/accounting/ar', 'edit')) return false
+    if (!m || m.status !== '已申請' || !reason.trim() || !arOps(o)) return false
     const now = new Date()
     m.status = '待請款'
     m.requestedAt = undefined
@@ -800,26 +984,28 @@ export const useAppStore = defineStore('app', () => {
     notifications.value.unshift({ id: `n-${now.getTime()}-billback`, kind: '退回', text: `${currentUser.value.name} 退回請款：${o.customer} ${o.soNo} 第 ${idx + 1} 期 ${m.label}（${reason.trim()}）`, at: now.toISOString(), read: false, forUserIds: owner ? [owner.id] : undefined, forRoles: ['業務'] })
     return true
   }
-  function issueInvoice(o: Order, idx: number, invoiceNo: string) {
+  function issueInvoice(o: Order, idx: number, invoiceNo: string): boolean {
     const m = o.milestones[idx]
-    if (!m || m.status !== '已申請') return
+    if (!m || m.status !== '已申請' || !/^[A-Z]{2}-\d{8}$/.test(invoiceNo) || !arOps(o)) return false
     const now = new Date()
     m.status = '已開票'
     m.invoiceNo = invoiceNo
-    m.invoicedAt = now.toISOString().slice(0, 10)
+    m.invoicedAt = localToday(now)
     logOrder(o, '財務', `第 ${idx + 1} 期「${m.label}」開立發票 ${invoiceNo}`)
     todos.value = todos.value.filter((t) => !(t.kind === '付款' && t.refNo === o.soNo && t.title.includes(`第 ${idx + 1} 期`)))
     notifications.value.unshift({ id: `n-${now.getTime()}-invd`, kind: '系統', text: `${o.customer} ${o.soNo} 第 ${idx + 1} 期 ${m.label} 發票已開立（${invoiceNo}），等客戶付款`, at: now.toISOString(), read: false, forRoles: ['業務'], forUserIds: ownerIdOf(o) ? [ownerIdOf(o)!] : undefined })
+    return true
   }
-  function confirmPaid(o: Order, idx: number) {
+  function confirmPaid(o: Order, idx: number): boolean {
     const m = o.milestones[idx]
-    if (!m || m.status !== '已開票') return
+    if (!m || m.status !== '已開票' || !arOps(o)) return false
     const now = new Date()
     m.status = '已收款'
-    m.paidAt = now.toISOString().slice(0, 10)
+    m.paidAt = localToday(now)
     logOrder(o, '財務', `第 ${idx + 1} 期「${m.label}」收款 ${m.amount.toLocaleString()}${isOrderClosed(o) ? '，訂單結案' : ''}`)
     syncCollectTodo(o)
     notifications.value.unshift({ id: `n-${now.getTime()}-paid`, kind: '收款到帳', text: `${o.customer} ${o.soNo} 第 ${idx + 1} 期 ${m.label} 已收款 ${m.amount.toLocaleString()}`, at: now.toISOString(), read: false, forRoles: ['業務'], forUserIds: ownerIdOf(o) ? [ownerIdOf(o)!] : undefined })
+    return true
   }
 
   /* 業務勾了「預下單」：給採購一件代辦、通知業務主管；同一商機不重複 */
@@ -855,13 +1041,107 @@ export const useAppStore = defineStore('app', () => {
     else remindDays.value[kind] = n
     writeJson(`erp.remind.${currentUserId.value}`, remindDays.value)
   }
-  /* 我負責範圍內、已進入提醒天數的到期項目（首頁待辦「到期」） */
-  const myExpiring = computed(() =>
-    scopedOrders.value
-      .flatMap((o) => o.licenses.map((l) => ({ o, l, left: licenseStatus(o, l).left })))
-      .filter((r) => r.left <= remindDaysOf(r.l.kind))
-      .sort((a, b) => a.left - b.left),
+  /* 我負責範圍內、已進入提醒天數的到期（首頁待辦「到期」）：保固、授權通知 SO 業務；合約通知合約業務 */
+  const myExpiring = computed(() => expiryRows.value.filter((r) => r.left <= remindDaysOf(r.kind)))
+
+  /* ---------- 首頁待辦、鈴鐺、導覽列共用（11/25）：同一份算法，數字才對得上 ---------- */
+  const scopedSoNos = computed(() => new Set(scopedOrders.value.map((o) => o.soNo)))
+  /** 等待簽收：已出貨、還沒拿到客戶簽收的出貨單，久的在前 */
+  const waitingSignoffs = computed(() =>
+    shipments
+      .filter((s) => s.status === '已出貨' && scopedSoNos.value.has(s.soNo))
+      .map((s) => ({ s, days: -daysLeft(s.at) }))
+      .sort((a, b) => b.days - a.days),
   )
+  const salesSide = computed(() => ['業務', '業務主管', '執行長'].includes(role.value))
+  const arWorker = computed(() => can('/accounting/ar', 'edit'))
+  type MsTodo = { o: Order; i: number; m: Milestone; at: string; late: boolean }
+  const liveOrders = computed(() => scopedOrders.value.filter((o) => !o.voidedAt && !isGuarantee(o)))
+  const msRows = (pick: (m: Milestone) => boolean, at: (m: Milestone) => string, late: (m: Milestone) => boolean) =>
+    liveOrders.value
+      .flatMap((o) => o.milestones.map((m, i) => ({ o, i, m, at: at(m), late: late(m) })))
+      .filter((x) => pick(x.m))
+      .sort((a, b) => a.at.localeCompare(b.at))
+  /** 等待開票：會計看業務已通知、待開發票的；業務看到了預計開票日、還沒通知財務的 */
+  const billingTodos = computed<MsTodo[]>(() => {
+    if (arWorker.value) return msRows((m) => m.status === '已申請', (m) => m.requestedAt ?? '', () => false)
+    if (!salesSide.value) return []
+    return msRows((m) => m.status === '待請款' && !!m.planInvoiceAt && m.planInvoiceAt <= TODAY, (m) => m.planInvoiceAt ?? '', (m) => (m.planInvoiceAt ?? '') < TODAY)
+  })
+  /** 等待收款：已開票、還沒收款的期數；過了預計收款日算逾期 */
+  const collectTodos = computed<MsTodo[]>(() => {
+    if (!arWorker.value && !salesSide.value) return []
+    return msRows((m) => m.status === '已開票', (m) => m.planPayAt ?? '', (m) => !!m.planPayAt && m.planPayAt < TODAY).filter((x) => arWorker.value || canSeeOrderMoney(x.o))
+  })
+  /** 待辦的到期項目：只列軟體授權；已通知客戶、或原 SO 已有進行中續約商機的不列 */
+  const licenseTodos = computed(() =>
+    salesSide.value
+      ? myExpiring.value.filter((r) => {
+          if (r.kind !== '授權' || !r.device || r.device.customerNotifiedAt) return false
+          const o = orders.find((x) => x.id === r.orderId)
+          return !(o && activeRenewalOf(o.dealId))
+        })
+      : [],
+  )
+  /** 業務按「已通知客戶」：記下時間與備註，從待辦拿掉 */
+  function markCustomerNotified(d: Device, note: string): boolean {
+    if (!salesSide.value || !scopedOrderIds.value.has(d.orderId)) return false
+    d.customerNotifiedAt = new Date().toISOString()
+    d.customerNotifiedBy = currentUser.value.name
+    d.customerNotifyNote = note.trim() || undefined
+    const o = orders.find((x) => x.id === d.orderId)
+    if (o) logOrder(o, '執行', `已通知客戶授權到期：${d.name}（${d.expires} 到期）${note.trim() ? `，${note.trim()}` : ''}`)
+    return true
+  }
+
+  /* 鈴鐺：到期（軟體授權以外的保固與合約＋3 天內到期的預留貨）與提及；看過的依人記，到期日改了會再算未看 */
+  const seenExpiry = ref<string[]>(readJson(`erp.seenExp.${currentUserId.value}`, []))
+  /* SO 列表與 SO 抽屜的金額看含稅或未稅：個人偏好，記住上次的選擇 */
+  type TaxView = '含稅' | '未稅'
+  const soTaxView = ref<TaxView>(readJson(`erp.soTax.${currentUserId.value}`, '未稅'))
+  function setSoTaxView(v: TaxView) {
+    soTaxView.value = v
+    writeJson(`erp.soTax.${currentUserId.value}`, v)
+  }
+  type BellItem = { key: string; label: string; title: string; at: string; to: string; late: boolean; unread: boolean }
+  const bellExpiry = computed<BellItem[]>(() =>
+    [
+      ...myExpiring.value
+        .filter((r) => r.kind !== '授權')
+        .map((r) => ({ key: `${r.key}@${r.expires}`, label: expiryKinds.find((k) => k.key === r.kind)?.label ?? r.kind, title: `${r.customer} ${r.name}`, at: r.expires, to: `/inventory/licenses?id=${r.key}`, late: r.left < 0 })),
+      ...myHoldsExpiring.value.map((h) => ({ key: `${h.id}@${h.expiresAt}`, label: '預留貨', title: `${h.sku} × ${h.qty}（${h.dealNo}）`, at: h.expiresAt!, to: '/inventory', late: false })),
+    ]
+      .map((x) => ({ ...x, unread: !seenExpiry.value.includes(x.key) }))
+      .sort((a, b) => a.at.localeCompare(b.at)),
+  )
+  const bellMentions = computed<BellItem[]>(() => {
+    const read = (id: string) => (mentionRead.value[id] ?? []).includes(currentUserId.value)
+    const dealIds = new Set(scopedDeals.value.map((d) => d.id))
+    const fromComments = comments.value
+      .filter((c) => dealIds.has(c.dealId) && c.mentionIds?.includes(currentUserId.value))
+      .map((c) => {
+        const d = deals.find((x) => x.id === c.dealId)
+        const to = `/sales/pipeline?deal=${c.dealId}&tab=comments`
+        return { key: `c:${c.id}`, label: '提及', title: `${c.author} 在 ${d?.customer ?? ''} ${d?.product ?? ''} 提到你`, at: c.at, to: can('/sales/pipeline') ? to : '/notifications', late: false, unread: !read(c.id) }
+      })
+    const fromNotes = myNotifications.value.filter((n) => n.kind === '提及').map((n) => ({ key: `n:${n.id}`, label: '提及', title: n.text, at: n.at, to: notifyLink(n), late: false, unread: !n.read }))
+    return [...fromComments, ...fromNotes].sort((a, b) => b.at.localeCompare(a.at))
+  })
+  /** 鈴鐺數字：未讀提及＋沒看過的到期；待辦不算（導覽列、首頁已有數字） */
+  const bellCount = computed(() => bellMentions.value.filter((x) => x.unread).length + bellExpiry.value.filter((x) => x.unread).length)
+  function markBellRead(key: string) {
+    if (key.startsWith('c:')) {
+      const id = key.slice(2)
+      if (!(mentionRead.value[id] ?? []).includes(currentUserId.value)) mentionRead.value = { ...mentionRead.value, [id]: [...(mentionRead.value[id] ?? []), currentUserId.value] }
+    } else if (key.startsWith('n:')) markRead(key.slice(2))
+    else if (!seenExpiry.value.includes(key)) {
+      seenExpiry.value = [...seenExpiry.value, key]
+      writeJson(`erp.seenExp.${currentUserId.value}`, seenExpiry.value)
+    }
+  }
+  function markBellAllRead() {
+    for (const x of [...bellMentions.value, ...bellExpiry.value]) if (x.unread) markBellRead(x.key)
+  }
 
   /* 顯示用的職稱：工程師兼組長稱「工程部組長」（權限仍照工程師；組長多的是再派本組服務單） */
   const roleLabelOf = (u: { id: string; role: Role }) => (u.role === '工程師' && engGroups.some((g) => g.leaderId === u.id) ? '工程部組長' : u.role)
@@ -871,6 +1151,8 @@ export const useAppStore = defineStore('app', () => {
     detail.value = null
     currentUserId.value = id
     remindDays.value = readJson(`erp.remind.${id}`, {})
+    seenExpiry.value = readJson(`erp.seenExp.${id}`, [])
+    soTaxView.value = readJson(`erp.soTax.${id}`, '未稅')
     favorites.value = readJson(`erp.fav.${id}`, [])
     delegate.value = readJson(`erp.delegate.${id}`, { enabled: false, userId: '', from: '', to: '' })
   }
@@ -884,7 +1166,7 @@ export const useAppStore = defineStore('app', () => {
     myNotifications.value.forEach((n) => (n.read = true))
   }
   function notifyCat(n: Notification): Exclude<NotifyCat, '全部'> {
-    if (n.kind === '提及') return '提及與留言'
+    if (n.kind === '提及') return '提及'
     if (n.kind === '派工') return '工程'
     if (n.kind === '下單完成' || n.kind === '收款到帳') return '訂單與財務'
     if (/服務單|派工|工程/.test(n.text)) return '工程'
@@ -964,7 +1246,7 @@ export const useAppStore = defineStore('app', () => {
         order = orders.find((o) => o.dealId === a.dealId && !o.voidedAt)
         if (order && isGuarantee(order)) {
           const g = order
-          const ymd = new Date().toISOString().slice(0, 10)
+          const ymd = localToday()
           const pre = g.soNo
           g.soNo = `SO-${ymd.slice(0, 4)}-${ymd.slice(5, 7)}${ymd.slice(8, 10)}-${String(orders.length + 10).padStart(3, '0')}`
           g.phase = '正式'
@@ -977,28 +1259,19 @@ export const useAppStore = defineStore('app', () => {
           if (qn) g.taxTotal = quoteTaxTotal(qn)
           logOrder(g, '合約', `議價完成，保證單 ${pre} 轉正式 SO ${g.soNo}`)
           logOrder(g, '執行', '核准通過 SO 成立')
-          qn?.lines.forEach((l, i) => {
-            const n = natureOf(l)
-            if ((n === '維護合約' || n === '服務合約') && l.months) g.licenses.push({ id: `lic-${Date.now()}-${i + 1}`, kind: n, sku: l.intSku, name: l.extName, qty: l.qty, months: l.months, expires: '—' })
-          })
           purchaseOrders.filter((p) => p.dealId === a.dealId && p.soNo === `預下單 ${g.dealNo}`).forEach((p) => { p.soNo = g.soNo; p.orderId = g.id })
         }
         if (!order) {
           const d = deals.find((x) => x.id === a.dealId)
-          const ymd = new Date().toISOString().slice(0, 10)
+          const ymd = localToday()
           const soNo = `SO-${ymd.slice(0, 4)}-${ymd.slice(5, 7)}${ymd.slice(8, 10)}-${String(orders.length + 10).padStart(3, '0')}`
-          order = { id: `o-${Date.now()}`, soNo, dealId: a.dealId, dealNo: d?.dealNo ?? a.refNo, customer: d?.customer ?? '', product: d?.product ?? '', owner: d?.owner ?? a.submitter, amount: a.amount, cost: a.cost ?? 0, quoteId: a.quoteId, milestones: (a.milestones ?? milestonesFromTemplate('once', a.amount)).map((m) => ({ ...m })), licenses: [] }
+          order = { id: `o-${Date.now()}`, soNo, dealId: a.dealId, dealNo: d?.dealNo ?? a.refNo, customer: d?.customer ?? '', product: d?.product ?? '', owner: d?.owner ?? a.submitter, amount: a.amount, cost: a.cost ?? 0, quoteId: a.quoteId, milestones: (a.milestones ?? milestonesFromTemplate('once', a.amount)).map((m) => ({ ...m })) }
           orders.unshift(order)
           logOrder(order, '執行', '核准通過 SO 成立')
-          /* 維護合約／服務合約項次：SO 成立就有一筆到期項目，起日等驗收；單次服務不產生 */
           const q0 = quotes.find((x) => x.id === order!.quoteId)
           /* 訂單明細：成立當下從核准版報價單快照，之後報價版本再變也不影響 SO */
           if (q0) order.lines = orderLinesFromQuote(q0)
           if (q0) order.taxTotal = quoteTaxTotal(q0)
-          q0?.lines.forEach((l, i) => {
-            const n = natureOf(l)
-            if ((n === '維護合約' || n === '服務合約') && l.months) order!.licenses.push({ id: `lic-${Date.now()}-${i + 1}`, kind: n, sku: l.intSku, name: l.extName, qty: l.qty, months: l.months, expires: addMonths(new Date().toISOString().slice(0, 10), l.months) })
-          })
           /* 預下單時先開的 PO 掛到新成立的 SO */
           const so = order
           purchaseOrders.filter((p) => p.dealId === a.dealId && p.soNo === `預下單 ${so.dealNo}`).forEach((p) => { p.soNo = so.soNo; p.orderId = so.id })
@@ -1157,6 +1430,21 @@ export const useAppStore = defineStore('app', () => {
     notifications.value.unshift({ id: `n-${Date.now()}-back`, kind: '退回', text: `${me.name}駁回${a.type}：${a.title}，回到 ${prevRole} 重簽。原因：${note}`, at: now, read: false, approvalId: a.id, forRoles: [prevRole, '業務'], forUserIds: [a.submitterId, ...(a.steps?.[a.currentStep]?.candidateIds ?? [])] })
   }
 
+  /* 取消簽核：被退回後送件人決定不再重送，從我待簽核移除 */
+  function cancelReturned(id: string): boolean {
+    const a = returnedToMe.value.find((x) => x.id === id)
+    if (!a) return false
+    const me = currentUser.value
+    a.history.push({ role: me.role, name: me.name, action: '取消', at: new Date().toISOString() })
+    a.status = '已取消'
+    /* 退回時給送件人的補件待辦、被退回通知一併收掉 */
+    todos.value = todos.value.filter((t) => !(t.approvalId === id && t.kind === '回覆'))
+    notifications.value.forEach((n) => {
+      if (n.kind === '退回' && (n.approvalId === id || n.text.includes(a.title))) n.read = true
+    })
+    return true
+  }
+
   /* 收回：送件人在第一關還沒回應前把單收回，單據解鎖、可以修改後重送 */
   function recall(id: string) {
     const a = approvals.value.find((x) => x.id === id)
@@ -1250,7 +1538,7 @@ export const useAppStore = defineStore('app', () => {
     const q = quotes.filter((x) => x.dealId === d.id && x.status === '報價回簽').sort((a, b) => b.version - a.version)[0]
     if (!q) return undefined
     const now = new Date()
-    const ymd = now.toISOString().slice(0, 10)
+    const ymd = localToday(now)
     const pre = `PRE-${ymd.slice(0, 4)}-${ymd.slice(5, 7)}${ymd.slice(8, 10)}-${String(orders.filter((o) => o.guaranteeNo).length + 1).padStart(3, '0')}`
     const amount = quoteTotal(q)
     const cost = q.lines.reduce((n, l) => n + (l.unitCost ?? 0) * l.qty, 0)
@@ -1263,7 +1551,7 @@ export const useAppStore = defineStore('app', () => {
       dealId: d.id, dealNo: d.dealNo, customer: d.customer, product: d.product, owner: d.owner,
       amount, taxTotal: quoteTaxTotal(q), cost, quoteId: q.id,
       milestones: (q.milestones ?? milestonesFromTemplate('once', amount)).map((m) => ({ ...m })),
-      licenses: [], lines: orderLinesFromQuote(q),
+      lines: orderLinesFromQuote(q),
     }
     orders.unshift(g)
     logOrder(g, '合約', `客戶回簽 v${q.version}，因「${reason}」轉保證單 ${pre}${bargain.length ? `（議價中：${bargain.join('、')}）` : ''}${note.trim() ? `：${note.trim()}` : ''}`)
@@ -1335,9 +1623,9 @@ export const useAppStore = defineStore('app', () => {
   /* ---------- 閒置：三個月階段沒變 → 通知業務本人與主管；主管手動釋放（設未成交），同承辦人的防撞佔位跟著解除 ---------- */
   const managersOf = (d: Deal) => users.filter((u) => u.role === '業務主管' && u.dept === d.dept)
   deals.filter((d) => isIdle(d) && !d.idleNotifiedAt).forEach((d) => {
-    d.idleNotifiedAt = IDLE_TODAY
+    d.idleNotifiedAt = TODAY
     const ids = [d.ownerId, ...managersOf(d).map((u) => u.id)]
-    notifications.value.unshift({ id: `n-idle-${d.id}`, kind: '系統', text: `${d.customer} ${d.customerDept}「${d.product}」階段「${d.stage}」已 ${stageIdleDays(d)} 天沒變（閒置）`, at: `${IDLE_TODAY}T08:00:00+08:00`, read: false, forRoles: ['業務', '業務主管'], forUserIds: ids })
+    notifications.value.unshift({ id: `n-idle-${d.id}`, kind: '系統', text: `${d.customer} ${d.customerDept}「${d.product}」階段「${d.stage}」已 ${stageIdleDays(d)} 天沒變（閒置）`, at: `${TODAY}T08:00:00+08:00`, read: false, forRoles: ['業務', '業務主管'], forUserIds: ids })
   })
   const canReleaseIdle = (d: Deal) => isIdle(d) && (role.value === '執行長' || (role.value === '業務主管' && managersOf(d).some((u) => u.id === currentUserId.value)))
   function releaseIdle(d: Deal, note: string) {
@@ -1376,7 +1664,7 @@ export const useAppStore = defineStore('app', () => {
     /* 會議：工程師提出結案；負責過這個案子服務單的工程師、工程主管、執行長可結案，沒有服務單時業務端也可以 */
     const myEng = role.value === '工程師' && ts.some((t) => t.assigneeIds.includes(currentUserId.value))
     if (!(['工程主管', '執行長'].includes(role.value) || myEng || (!ts.length && salesSide))) return false
-    o.engClosedAt = new Date().toISOString().slice(0, 10)
+    o.engClosedAt = localToday()
     logOrder(o, '執行', `工程結案${isOrderClosed(o) ? '，訂單結案' : ''}`)
     notifications.value.unshift({ id: `n-${Date.now()}-engc`, kind: '系統', text: `${o.customer} ${o.soNo} 工程已結案`, at: new Date().toISOString(), read: false, forRoles: ['業務', '業務主管'] })
     return true
@@ -1418,7 +1706,6 @@ export const useAppStore = defineStore('app', () => {
     assignToGroup,
     acceptEngineering,
     declineEngineering,
-    setLicenseStart,
     holdAvail,
     requestHold,
     approveHold,
@@ -1445,7 +1732,26 @@ export const useAppStore = defineStore('app', () => {
     renewalWindow,
     activeRenewalOf,
     licenseStatus,
-    setLicenseExpiry,
+    daysLeft,
+    canFeature,
+    setFeature,
+    scopedDevices,
+    scopedContracts,
+    devicesOf,
+    contractsOf,
+    expiryRows,
+    pendingDevices,
+    registerDevice,
+    createDevicesOnDelivery,
+    canEditContract,
+    contractLinesFor,
+    missingContract,
+    ordersMissingContract,
+    createContract,
+    updateContract,
+    activateContract,
+    terminateContract,
+    renewalSources,
     createRenewalDeal,
     renewalCandidates,
     engSummary,
@@ -1473,6 +1779,18 @@ export const useAppStore = defineStore('app', () => {
     remindDaysOf,
     setRemindDays,
     myExpiring,
+    waitingSignoffs,
+    billingTodos,
+    collectTodos,
+    licenseTodos,
+    markCustomerNotified,
+    bellExpiry,
+    bellMentions,
+    bellCount,
+    markBellRead,
+    markBellAllRead,
+    soTaxView,
+    setSoTaxView,
     users,
     currentUserId,
     currentUser,
@@ -1483,6 +1801,9 @@ export const useAppStore = defineStore('app', () => {
     pendingForMe,
     submittedByMe,
     waitingOnOthers,
+    returnedToMe,
+    cancelReturned,
+    returnNote,
     favorites,
     isFavorite,
     toggleFavorite,

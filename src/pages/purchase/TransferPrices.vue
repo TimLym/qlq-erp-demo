@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { stock, quotes, purchaseOrders, transferPrices, transferChanges, type TransferChange } from '../../mock/data'
+import { stock, quotes, purchaseOrders, transferPrices, transferChanges, requiresRegistration, type TransferChange } from '../../mock/data'
 import { useAppStore } from '../../stores/app'
 import { money, dateTime } from '../../utils/format'
 import { evaluate } from '../../mock/routing'
@@ -34,6 +34,13 @@ const rows = computed(() => {
     })
     .sort((a, b) => (a.price === undefined ? 1 : 0) - (b.price === undefined ? 1 : 0) || a.sku.localeCompare(b.sku))
 })
+
+/* 料號主檔「出貨後需工程師登錄」：勾了的料號送達客戶後進待註冊設備（照現行 Product.requiresRegistration） */
+function setReg(sku: string, on: boolean) {
+  if (!canEdit.value) return
+  if (on) requiresRegistration[sku] = true
+  else delete requiresRegistration[sku]
+}
 
 /* 提出變更 */
 const editing = ref<(typeof rows.value)[number] | null>(null)
@@ -107,7 +114,7 @@ const history = computed(() => [...transferChanges].sort((a, b) => b.at.localeCo
 
     <section class="panel">
       <table class="plain-table">
-        <thead><tr><th>料號</th><th class="num">品項參考成本</th><th class="num">先進先出批次成本</th><th class="num">加權平均</th><th class="num">最近 PO 成本</th><th class="num">差異</th><th class="num">庫存</th><th>最後更新</th><th></th></tr></thead>
+        <thead><tr><th>料號</th><th class="num">品項參考成本</th><th class="num">先進先出批次成本</th><th class="num">加權平均</th><th class="num">最近 PO 成本</th><th class="num">差異</th><th class="num">庫存</th><th class="center">出貨後需工程師登錄</th><th>最後更新</th><th></th></tr></thead>
         <tbody>
           <tr v-for="r in rows" :key="r.sku">
             <td><b>{{ r.name }}</b><div class="muted small">{{ r.sku }}</div></td>
@@ -117,6 +124,7 @@ const history = computed(() => [...transferChanges].sort((a, b) => b.at.localeCo
             <td class="num">{{ r.lastPoCost !== undefined ? money(r.lastPoCost) : '—' }}</td>
             <td class="num" :class="gapClass(r.gap)">{{ r.gap === undefined ? '—' : `${r.gap >= 0 ? '+' : ''}${(r.gap * 100).toFixed(1)}%` }}</td>
             <td class="num">{{ r.qty || '—' }}</td>
+            <td class="center"><el-checkbox :model-value="!!requiresRegistration[r.sku]" :disabled="!canEdit" :aria-label="`${r.sku} 出貨後需工程師登錄`" @update:model-value="(v: boolean | string | number) => setReg(r.sku, !!v)" /></td>
             <td class="small">
               <template v-if="r.last">{{ r.last.requestedBy }} · {{ dateTime(r.last.at) }}<div class="muted">{{ r.last.reason }}</div></template>
               <span v-else class="muted">—</span>
@@ -168,6 +176,7 @@ const history = computed(() => [...transferChanges].sort((a, b) => b.at.localeCo
 </template>
 
 <style scoped>
+.center { text-align: center; }
 .panel {
   margin-bottom: 14px;
 }

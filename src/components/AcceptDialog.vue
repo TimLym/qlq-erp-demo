@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 import type { Order } from '../mock/data'
 import { useAppStore } from '../stores/app'
 import { canAccept, supplyProgress, engProgress, pctText } from '../utils/execProgress'
+import { localToday } from '../utils/format'
 
 /* 整案驗收：貨都到客戶、工程 100% 才能送；填驗收日、上傳客戶驗收單（必填）。訂單列表與訂單抽屜共用 */
 const props = defineProps<{ order: Order | null }>()
@@ -16,7 +17,7 @@ const file = ref('')
 watch(
   () => props.order,
   () => {
-    date.value = new Date().toISOString().slice(0, 10)
+    date.value = localToday()
     file.value = ''
   },
   { immediate: true },
@@ -61,7 +62,6 @@ function submit() {
           </div>
         </el-form-item>
       </el-form>
-      <p class="muted small">保固、維護與服務合約從驗收日起算；授權由工程確認起算日。</p>
     </template>
     <template #footer>
       <el-button @click="emit('close')">取消</el-button>

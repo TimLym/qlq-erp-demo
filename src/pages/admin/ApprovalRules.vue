@@ -14,7 +14,7 @@ import {
 } from '../../mock/routing'
 import RouteNodeCard from '../../components/RouteNodeCard.vue'
 import ApprovalRoute from '../../components/ApprovalRoute.vue'
-import { pct } from '../../utils/format'
+import { pct, localToday } from '../../utils/format'
 
 const store = useAppStore()
 const canEdit = computed(() => ['執行長', '財務主管', '系統管理員'].includes(store.role) && store.can('/admin/approval-rules', 'edit'))
@@ -308,7 +308,7 @@ function save() {
     }
   }
   const summary = summarize()
-  const today = new Date().toISOString().slice(0, 10)
+  const today = localToday()
   draft.version = routing.version + 1
   draft.updatedAt = today
   draft.updatedBy = store.currentUser.name

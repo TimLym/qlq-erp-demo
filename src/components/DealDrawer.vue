@@ -194,8 +194,13 @@ const renewalOf = computed(() => (deal.value?.renewalOfDealId ? deals.find((x) =
 const renewalOfOrder = computed(() => (renewalOf.value ? orders.find((o) => o.dealId === renewalOf.value!.id) : undefined))
 const renewals = computed(() => (deal.value ? deals.filter((x) => x.renewalOfDealId === deal.value!.id) : []))
 const renewalOptions = computed(() => (deal.value ? store.renewalCandidates(deal.value.customer, deal.value.id) : []))
-const renewalLicenses = computed(() => (edit.value.renewalOf ? orders.find((o) => o.dealId === edit.value.renewalOf)?.licenses.filter((l) => l.expires && l.expires !== '—') ?? [] : []))
-const renewalItemLabels = computed(() => (renewalOf.value && deal.value?.renewalItems?.length ? (orders.find((o) => o.dealId === renewalOf.value!.id)?.licenses ?? []).filter((l) => deal.value!.renewalItems!.includes(l.id)).map((l) => `${l.sku} × ${l.qty}（${l.expires} 到期）`) : []))
+/* 續約項目：原 SO 已登錄的設備與生效中的合約 */
+const sourcesOfDeal = (dealId?: string) => {
+  const so = dealId ? orders.find((o) => o.dealId === dealId) : undefined
+  return so ? store.renewalSources(so) : []
+}
+const renewalLicenses = computed(() => sourcesOfDeal(edit.value.renewalOf))
+const renewalItemLabels = computed(() => (renewalOf.value && deal.value?.renewalItems?.length ? sourcesOfDeal(renewalOf.value.id).filter((x) => deal.value!.renewalItems!.includes(x.id)).map((x) => x.label) : []))
 watch(() => edit.value.renewalOf, (id, prev) => { if (editing.value && id !== prev) edit.value.renewalItems = renewalLicenses.value.map((l) => l.id) })
 
 /* SO 成立後商務欄位鎖定，但協作的事繼續在商機抽屜：下一步、工程支援、留言、成員 */
@@ -526,11 +531,11 @@ const stageTag: Record<string, string> = {
             </el-radio-group>
           </el-form-item>
         </div>
-        <el-form-item v-if="edit.renewalOf" label="續約項目（原 SO 的授權）">
+        <el-form-item v-if="edit.renewalOf" label="續約項目（原 SO 的設備與合約）">
           <el-checkbox-group v-model="edit.renewalItems" class="serials" :disabled="locked">
-            <el-checkbox v-for="l in renewalLicenses" :key="l.id" :value="l.id">{{ l.sku }} × {{ l.qty }}<span class="muted small"> · {{ l.expires }} 到期</span></el-checkbox>
+            <el-checkbox v-for="l in renewalLicenses" :key="l.id" :value="l.id">{{ l.label }}</el-checkbox>
           </el-checkbox-group>
-          <div v-if="!renewalLicenses.length" class="muted small">原 SO 還沒有授權到期資料。</div>
+          <div v-if="!renewalLicenses.length" class="muted small">原 SO 還沒有已登錄的設備或生效中的合約。</div>
         </el-form-item>
         <div class="grid2">
           <el-form-item label="交易方式">

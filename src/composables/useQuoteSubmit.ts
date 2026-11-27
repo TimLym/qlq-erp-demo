@@ -1,5 +1,5 @@
 import { computed, watch, type Ref } from 'vue'
-import { deals, quotes, orders, stock, transferOf, milestonesFromTemplate, milestoneProblems, quoteTotal, quoteCost, lineCost, natureOf, hasExpiry, quoteTaxTotal, itemTaxTotal, stockHolds, type Role, type Quote, type QuoteItem, type QuoteLine } from '../mock/data'
+import { deals, quotes, orders, stock, transferOf, milestonesFromTemplate, milestoneProblems, quoteTotal, quoteCost, lineCost, quoteTaxTotal, itemTaxTotal, stockHolds, type Role, type Quote, type QuoteItem, type QuoteLine } from '../mock/data'
 import { evaluate, routing } from '../mock/routing'
 import { useAppStore } from '../stores/app'
 import { money, pct } from '../utils/format'
@@ -145,8 +145,6 @@ export function useQuoteSubmit(dealId: Ref<string | null | undefined>, activeQuo
     if (noInternal) list.push(`${noInternal} 項對外項次沒有內部項次`)
     const badInternal = x.lines.filter((l) => !l.intSku.trim() || l.qty <= 0).length
     if (badInternal) list.push(`${badInternal} 項內部項次缺 SKU 或數量`)
-    const noMonths = x.lines.filter((l) => natureOf(l) !== '硬體' && hasExpiry(natureOf(l)) && !(l.months && l.months > 0)).length
-    if (noMonths) list.push(`${noMonths} 項授權或合約沒填期間`)
     /* 內控：至少三關三個不同人 */
     if (routeResolved.value.steps.length < 3) list.push('簽核路由不足三關，請洽系統管理員調整簽核進度設定')
     const noReason = x.lines.filter((l) => canUseStock(l) && stockPart(l) === 0 && !(l.insistReason ?? '').trim())

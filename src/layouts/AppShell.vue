@@ -35,7 +35,12 @@ function toggleRail() {
   }
 }
 
-const pendingCount = computed(() => store.pendingForMe.length)
+/* 導覽列件數：我待簽核（含被退回待重送）、等待他人、等待簽收；顏色一致 */
+const navCounts = computed<Record<string, { n: number; hot: boolean }>>(() => ({
+  '/approvals': { n: store.pendingForMe.length + store.returnedToMe.length, hot: false },
+  '/approvals/mine': { n: store.waitingOnOthers.length, hot: false },
+  '/approvals/signoff': { n: store.waitingSignoffs.length, hot: false },
+}))
 
 /* 右上角帳號選單：通知中心、個人設定從這裡進；示範身分切換也收在裡面 */
 const initials = computed(() => store.currentUser.name.slice(0, 1))
@@ -180,7 +185,7 @@ function onBlur() {
             :class="{ active: isActive(it.path), planned: !it.ready }"
           >
             <span class="item-label">{{ it.label }}</span>
-            <span v-if="it.path === '/approvals' && pendingCount" class="count hot">{{ pendingCount }}</span>
+            <span v-if="navCounts[it.path]?.n" class="count" :class="{ hot: navCounts[it.path]!.hot }">{{ navCounts[it.path]!.n }}</span>
             <button
               type="button"
               class="fav"

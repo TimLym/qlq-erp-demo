@@ -4,9 +4,13 @@ import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Upload, Paperclip } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { orderActualCost, orders, quotes, deals, customers, shipments, purchaseOrders, isOrderClosed, isGuarantee, milestoneProblems, milestoneTaxes, withTax, TAX_RATE, type Order, type Quote, type Milestone, type Shipment, type License, expiryKinds } from '../mock/data'
+import { orderActualCost, orders, quotes, deals, customers, shipments, purchaseOrders, isOrderClosed, isGuarantee, milestoneProblems, milestoneTaxes, withTax, TAX_RATE, type Order, type Quote, type Milestone, type Shipment, maskKey, REG_CHASE_DAYS, type Device, type ServiceContract } from '../mock/data'
+import DeviceDrawer from './DeviceDrawer.vue'
+import DeviceRegisterDialog from './DeviceRegisterDialog.vue'
+import ContractDrawer from './ContractDrawer.vue'
+import ContractDialog from './ContractDialog.vue'
 import { useAppStore } from '../stores/app'
-import { money, pct, dateTime } from '../utils/format'
+import { money, pct, dateTime, localToday } from '../utils/format'
 import DealDrawer from './DealDrawer.vue'
 import ShipmentCreateDialog from './ShipmentCreateDialog.vue'
 import ShipmentDrawer from './ShipmentDrawer.vue'
@@ -64,7 +68,6 @@ const showTab = computed<Record<Tab, boolean>>(() => {
 /* 會計、財務主管不看商機來源 */
 const showDealLink = computed(() => !['會計', '財務主管'].includes(store.role))
 /* 跨頁連結：角色沒有目標頁的檢視權限就不給點 */
-const canLicensesPage = computed(() => store.can('/inventory/licenses'))
 const canPoPage = computed(() => store.can('/purchase/po'))
 const canDealPage = computed(() => store.can('/sales/pipeline', 'link'))
 watch(() => props.orderId, () => {
@@ -76,10 +79,13 @@ const deal = computed(() => (o.value ? deals.find((d) => d.id === o.value!.dealI
  * 摘要四塊（規劃_訂單執行進度.md）：供應商採購（下單、進貨、入庫、出貨＝到客戶）、工程（部署服務單）、
  * 開票與收款（含稅金額、％、筆數）。百分比照未稅售價加權。
  */
-const today = new Date().toISOString().slice(0, 10)
+const today = localToday()
 const supply = computed(() => (o.value ? supplyProgress(o.value) : null))
 const acc = computed(() => (o.value ? canAccept(o.value) : { ok: false, reason: '' }))
-const bp = computed(() => (o.value ? billingProgress(o.value) : null))
+/* 金額看含稅或未稅：跟 SO 列表同一個個人設定 */
+const taxOn = computed(() => store.soTaxView === '含稅')
+const amt = (n: number) => (taxOn.value ? withTax(n) : n)
+const bp = computed(() => (o.value ? billingProgress(o.value, taxOn.value) : null))
 const msTax = computed(() => (o.value ? milestoneTaxes(o.value) : []))
 const billing = ref<{ order: Order; index?: number } | null>(null)
 const collecting = ref<Order | null>(null)
@@ -191,28 +197,20 @@ function linkify(text: string): Seg[] {
   if (last < text.length) out.push({ text: text.slice(last) })
   return out
 }
-/* 到期項目：全部來自報價單項次（授權／硬體在出貨時、維護合約／服務合約在 SO 成立時產生），不手動新增；點一筆跳到到期項目頁改到期日 */
 /* 這張 SO 的採購單：已掛 SO 的，加上保證單階段先開的預下單 PO（上單核准後才改掛 SO） */
 const soPos = computed(() => (o.value ? purchaseOrders.filter((p) => p.soNo === o.value!.soNo || p.orderId === o.value!.id || (isGuarantee(o.value!) && p.dealId === o.value!.dealId && p.soNo === `預下單 ${o.value!.dealNo}`)) : []))
-const kindLabel = (key: string) => expiryKinds.find((k) => k.key === key)?.label ?? key
-/* 授權起算日：工程上授權後確認（1112 會議 #3） */
-const canStartLicense = computed(() => ['工程主管', '工程師'].includes(store.role))
-const startDlg = ref<{ open: boolean; lic: License | null; date: string }>({ open: false, lic: null, date: '' })
-function openStart(l: License) {
-  startDlg.value = { open: true, lic: l, date: new Date().toISOString().slice(0, 10) }
-}
-function confirmStart() {
-  const { lic, date } = startDlg.value
-  if (!o.value || !lic || !date) return
-  store.setLicenseStart(o.value, lic, date)
-  startDlg.value.open = false
-  ElMessage.success(`${lic.name} 起算 ${date}，到期 ${lic.expires}`)
-}
-function jumpLicense(l: License) {
-  if (!canLicensesPage.value) return
-  router.push({ path: '/inventory/licenses', query: { lic: l.id } })
-  emit('close')
-}
+/* 設備與合約（照現行 ERP）：設備送達後由工程師登錄序號／金鑰＋到期日；服務合約由業務另建、關聯這張 SO */
+const soDevices = computed(() => (o.value ? store.devicesOf(o.value) : []))
+const soContracts = computed(() => (o.value ? store.contractsOf(o.value) : []))
+const needContract = computed(() => !!o.value && store.missingContract(o.value))
+const canNewContract = computed(() => !!o.value && store.canEditContract({ ownerId: store.users.find((u) => u.name === o.value!.owner)?.id ?? '' }))
+const waitedDays = (d: Device) => -store.daysLeft(d.deliveredAt)
+const contractState = (c: ServiceContract) => (c.status === '生效' && store.daysLeft(c.end) < 0 ? '已到期' : c.status)
+const CTONE: Record<string, string> = { 草稿: 'slate', 生效: 'olive', 已到期: 'red', 已終止: 'slate' }
+const devOpen = ref<Device | null>(null)
+const devReg = ref<Device | null>(null)
+const ctrOpen = ref<ServiceContract | null>(null)
+const ctrNew = ref(false)
 function openDeal(id: string) {
   if (!canDealPage.value) return
   router.push({ path: '/sales/pipeline', query: { deal: id } })
@@ -288,7 +286,7 @@ function startChange() {
     id: `q-${Date.now()}`,
     dealId: x.dealId,
     version,
-    date: new Date().toISOString().slice(0, 10),
+    date: localToday(),
     status: '草稿',
     note: `合約變更：自 v${base.version} 複製`,
     items: base.items.map((i) => ({ ...i })),
@@ -321,7 +319,7 @@ const unsignedShipments = computed(() => (o.value ? shipments.filter((s) => s.or
 function onSigned(orderId: string, method: string, file: string) {
   const x = orders.find((y) => y.id === orderId)
   if (!x) return
-  store.signOff(x, method, undefined, file)
+  if (!store.signOff(x, method, undefined, file)) return
   ElMessage.success(`${x.customer} 已簽收出貨單（${method}），貨算到客戶`)
 }
 
@@ -332,7 +330,7 @@ function onResigned(orderId: string, shipmentId: string, method: string, file: s
   const x = orders.find((y) => y.id === orderId)
   const s = shipments.find((y) => y.id === shipmentId)
   if (!x || !s) return
-  store.resign(x, s, method, undefined, file)
+  if (!store.resign(x, s, method, undefined, file)) return
   ElMessage.success(`${s.shipNo} 已重新簽收（${method}）`)
 }
 
@@ -367,7 +365,7 @@ const renewalDeal = computed(() => (o.value ? store.activeRenewalOf(o.value.deal
 async function renewFromSo() {
   const x = o.value
   if (!x) return
-  const lic = x.licenses.map((l) => `${l.sku} × ${l.qty}（${l.expires} 到期）`).join('、')
+  const lic = store.renewalSources(x).map((r) => r.label.replace(/\s+/g, ' ')).join('、')
   const ok = await ElMessageBox.confirm(`為 ${x.customer} ${x.soNo} 建立續約商機？${lic ? `續約項目：${lic}。` : ''}`, '建立續約商機', { confirmButtonText: '建立', cancelButtonText: '取消' }).then(() => true, () => false)
   if (!ok) return
   const r = store.createRenewalDeal(x)
@@ -429,7 +427,7 @@ async function renewFromSo() {
           </div>
         </div>
         <div v-if="seeMoney && !isG && bp" class="sum-block fin">
-          <span class="sum-label">財務進度</span>
+          <span class="sum-label">財務進度（{{ store.soTaxView }}）</span>
           <div class="fin-bar"><span class="paid" :style="{ width: barW(bp.paid) }"></span><span class="inv" :style="{ width: barW(bp.invoiced - bp.paid) }"></span></div>
           <div class="fin-nums">
             <span>已收款 <b class="num">{{ money(bp.paid) }}</b></span>
@@ -453,7 +451,7 @@ async function renewFromSo() {
                     <th class="c-no">項次</th>
                     <th>品項</th>
                     <th class="num c-qty">數量</th>
-                    <template v-if="seeMoney"><th class="num c-amt">單價（未稅）</th><th class="num c-amt">小計（未稅）</th><th class="num c-amt">含稅</th></template>
+                    <template v-if="seeMoney"><th class="num c-amt">單價（{{ store.soTaxView }}）</th><th class="num c-amt">小計（{{ store.soTaxView }}）</th></template>
                   </tr>
                 </thead>
                 <tbody>
@@ -462,18 +460,18 @@ async function renewFromSo() {
                       <td class="c-no">{{ l.no }}</td>
                       <td><b>{{ l.name }}</b><div v-if="l.sku || l.desc" class="muted small">{{ [l.sku, l.desc].filter(Boolean).join('　·　') }}</div></td>
                       <td class="num">{{ l.qty }}</td>
-                      <template v-if="seeMoney"><td class="num">{{ money(l.unitPrice) }}</td><td class="num">{{ money(l.qty * l.unitPrice) }}</td><td class="num">{{ money(withTax(l.qty * l.unitPrice)) }}</td></template>
+                      <template v-if="seeMoney"><td class="num">{{ money(amt(l.unitPrice)) }}</td><td class="num">{{ money(amt(l.qty * l.unitPrice)) }}</td></template>
                     </tr>
                     <tr v-for="x in l.internal" :key="`${l.no}-${x.no}`" class="int">
                       <td class="c-no muted small">{{ l.no }}.{{ x.no }}</td>
-                      <td class="muted small">{{ x.intSku }}　·　{{ x.nature }}<template v-if="x.months">　·　{{ x.months }} 個月</template><template v-if="seeMoney">　·　{{ x.vendor === '自有工程' ? '自有工程' : x.stockQty && x.stockQty >= x.qty ? '使用庫存' : x.vendor || '供應商未定' }}</template></td>
+                      <td class="muted small">{{ x.intSku }}　·　{{ x.nature }}<template v-if="seeMoney">　·　{{ x.vendor === '自有工程' ? '自有工程' : x.stockQty && x.stockQty >= x.qty ? '使用庫存' : x.vendor || '供應商未定' }}</template></td>
                       <td class="num muted small">{{ x.qty }}</td>
-                      <template v-if="seeMoney"><td class="num muted small">{{ x.unitCost === null ? '—' : money(x.unitCost) }}</td><td></td><td></td></template>
+                      <template v-if="seeMoney"><td class="num muted small" title="成本（未稅）">{{ x.unitCost === null ? '—' : money(x.unitCost) }}</td><td></td></template>
                     </tr>
                   </template>
                 </tbody>
                 <tfoot v-if="seeMoney">
-                  <tr><td></td><td>合計</td><td></td><td></td><td class="num">{{ money(linesTotal) }}</td><td class="num">{{ money(withTax(linesTotal)) }}</td></tr>
+                  <tr><td></td><td>合計</td><td></td><td></td><td class="num">{{ money(amt(linesTotal)) }}</td></tr>
                 </tfoot>
               </table>
               <p v-else class="muted small">尚無訂單明細。</p>
@@ -512,12 +510,11 @@ async function renewFromSo() {
               <el-button v-if="canEditMs" size="small" @click="editMs">編輯請款條件</el-button>
             </div>
             <table v-if="rows.length" class="plain-table inner ms">
-              <thead><tr><th>期次 / 名稱</th><th class="num">未稅</th><th class="num">含稅</th><th>預計開票</th><th>預計付款</th><th>狀態</th><th>發票 / 收款</th><th></th></tr></thead>
+              <thead><tr><th>期次 / 名稱</th><th class="num">金額（{{ store.soTaxView }}）</th><th>預計開票</th><th>預計付款</th><th>狀態</th><th>發票 / 收款</th><th></th></tr></thead>
               <tbody>
                 <tr v-for="r in rows" :key="r.i" :class="{ next: r.i === nextIdx && !closed }">
                   <td><span class="idx">{{ r.i + 1 }}</span>{{ r.m.label }}</td>
-                  <td class="num">{{ money(r.m.amount) }}</td>
-                  <td class="num"><b>{{ money(msTax[r.i] ?? withTax(r.m.amount)) }}</b></td>
+                  <td class="num"><b>{{ money(taxOn ? (msTax[r.i] ?? withTax(r.m.amount)) : r.m.amount) }}</b></td>
                   <td class="id" :class="{ late: r.m.status === '待請款' && r.m.planInvoiceAt && r.m.planInvoiceAt <= today }">{{ mmdd(r.m.planInvoiceAt) }}</td>
                   <td class="id" :class="{ late: r.m.status !== '已收款' && r.m.planPayAt && r.m.planPayAt < today }">{{ mmdd(r.m.planPayAt) }}</td>
                   <td><span class="tag" :class="msTag[r.m.status]">{{ r.m.status === '已收款' ? '已收款' : r.m.status === '已開票' ? '待收款（已開票）' : '待開票' }}</span><div v-if="r.m.status === '已申請' && r.m.requestedAt" class="muted small">已通知會計 {{ mmdd(r.m.requestedAt) }}</div><div v-if="r.m.status === '已開票' && r.m.collectRequestedAt" class="muted small">已通知收款 {{ mmdd(r.m.collectRequestedAt) }}</div><div v-if="r.m.status === '已開票' && r.m.planPayAt && r.m.planPayAt < today" class="late small">逾期未收</div></td>
@@ -584,26 +581,44 @@ async function renewFromSo() {
             </table>
             <p v-else class="muted small">還沒有交貨。公司倉的貨由採購建立出貨單、客戶簽收；直送的貨由採購在採購單登記送達。</p>
 
-            <h3 class="sub">到期項目</h3>
-            <table v-if="o.licenses.length" class="plain-table inner four">
-              <colgroup><col class="c4" /><col /><col class="c3" /><col class="c3" /></colgroup>
-              <thead><tr><th>類型</th><th>項目</th><th class="num">數量</th><th>到期日</th></tr></thead>
+            <h3 class="sub">設備</h3>
+            <table v-if="soDevices.length" class="plain-table inner">
+              <thead><tr><th>品名</th><th>序號／金鑰</th><th>到期日</th><th>登錄</th></tr></thead>
               <tbody>
-                <tr v-for="l in o.licenses" :key="l.id" :class="{ 'click-row': canLicensesPage }" @click="jumpLicense(l)">
-                  <td><span class="tag teal">{{ kindLabel(l.kind) }}</span></td>
-                  <td>{{ l.name }}<div v-if="l.sku" class="muted small">{{ l.sku }}</div></td>
-                  <td class="num">{{ l.qty }}</td>
-                  <td class="id">
-                    <template v-if="l.kind === '授權' && !l.start">
-                      <span class="tag amber">待起算</span>
-                      <el-button v-if="canStartLicense" size="small" text type="primary" @click.stop="openStart(l)">確認起算日</el-button>
+                <tr v-for="x in soDevices" :key="x.id" class="click-row" @click="devOpen = x">
+                  <td>{{ x.name }}<template v-if="x.qty > 1"> × {{ x.qty }}</template><div class="muted small">{{ x.kind === '硬體' ? '硬體保固' : '軟體授權' }}</div></td>
+                  <td class="id">{{ x.kind === '硬體' ? (x.serial ?? '—') : x.licenseKey ? maskKey(x.licenseKey) : '—' }}</td>
+                  <td class="id">{{ x.expires ?? '—' }}</td>
+                  <td>
+                    <template v-if="x.registeredAt">{{ x.registeredBy }}</template>
+                    <template v-else>
+                      <span class="tag" :class="waitedDays(x) > REG_CHASE_DAYS ? 'red' : 'amber'">待登錄 {{ waitedDays(x) }} 天</span>
+                      <el-button v-if="store.canFeature('registerDevice')" size="small" text type="primary" @click.stop="devReg = x">登錄</el-button>
                     </template>
-                    <template v-else>{{ l.expires }}</template>
                   </td>
                 </tr>
               </tbody>
             </table>
-            <p v-else class="muted small">尚無到期項目。</p>
+            <p v-else class="muted small">尚無需登錄的設備。</p>
+            <div class="sub-head">
+              <h3 class="sub">服務合約</h3>
+              <div class="sub-acts">
+                <span v-if="needContract" class="tag amber">有維護／服務項次，尚未建合約</span>
+                <el-button v-if="canNewContract" size="small" :type="needContract ? 'primary' : 'default'" @click="ctrNew = true">建立合約</el-button>
+              </div>
+            </div>
+            <table v-if="soContracts.length" class="plain-table inner">
+              <thead><tr><th>合約編號</th><th>類型</th><th>起訖</th><th>狀態</th></tr></thead>
+              <tbody>
+                <tr v-for="c in soContracts" :key="c.id" class="click-row" @click="ctrOpen = c">
+                  <td class="id">{{ c.contractNo }}</td>
+                  <td>{{ c.type }}</td>
+                  <td class="id">{{ c.start }} ～ {{ c.end }}</td>
+                  <td><span class="tag" :class="CTONE[contractState(c)]">{{ contractState(c) }}</span></td>
+                </tr>
+              </tbody>
+            </table>
+            <p v-else class="muted small">尚無服務合約。</p>
           </div>
         </el-tab-pane>
 
@@ -736,14 +751,10 @@ async function renewFromSo() {
         <el-button type="primary" :disabled="msProblems.length > 0" :title="msProblems.join('、')" @click="saveMs">確定</el-button>
       </template>
     </el-dialog>
-    <el-dialog v-model="startDlg.open" width="380px" title="確認授權起算日" append-to-body>
-      <p v-if="startDlg.lic" class="muted small">{{ startDlg.lic.name }} × {{ startDlg.lic.qty }}，{{ startDlg.lic.months }} 個月</p>
-      <el-date-picker v-model="startDlg.date" type="date" value-format="YYYY-MM-DD" style="width: 100%" />
-      <template #footer>
-        <el-button @click="startDlg.open = false">取消</el-button>
-        <el-button type="primary" :disabled="!startDlg.date" @click="confirmStart">確定</el-button>
-      </template>
-    </el-dialog>
+    <DeviceDrawer :device="devOpen" @close="devOpen = null" />
+    <DeviceRegisterDialog :device="devReg" @close="devReg = null" />
+    <ContractDrawer :contract="ctrOpen" @close="ctrOpen = null" />
+    <ContractDialog :open="ctrNew" :from-order="o" @close="ctrNew = false" @saved="(c) => (ctrOpen = c)" />
   </el-drawer>
 </template>
 

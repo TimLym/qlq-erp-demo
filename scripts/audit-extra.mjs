@@ -1,11 +1,9 @@
-// 假資料一致性檢查（第二組）：報價單項次 ↔ 到期項目 ↔ 出貨單 ↔ 簽收 ↔ 流程紀錄 ↔ PO ↔ 庫存 ↔ 附件 ↔ 代辦 ↔ 人員
+// 假資料一致性檢查（第二組）：報價單項次 ↔ 設備／合約 ↔ 出貨單 ↔ 簽收 ↔ 流程紀錄 ↔ PO ↔ 庫存 ↔ 附件 ↔ 代辦 ↔ 人員
 // 由 audit-mock.mjs 呼叫：checkExtra(m, issues)
 export function checkExtra(m, issues) {
-  const { deals, quotes, orders, approvals, todos, purchaseOrders, dealMembers, users, vendors, shipments, stock, attachments, notifications, natureOf, addMonths, warrantyOf, expiryKinds, comments, ep } = m
+  const { deals, quotes, orders, approvals, todos, purchaseOrders, dealMembers, users, vendors, shipments, stock, attachments, notifications, natureOf, devices, contracts, requiresRegistration, CONTRACT_TYPES, comments, customers, ep } = m
   const userIds = new Set(users.map((u) => u.id))
   const userNames = new Set(users.map((u) => u.name))
-  const kindKeys = new Set(expiryKinds.map((k) => k.key))
-  const needsExpiry = (n) => n === '授權' || n === '維護合約' || n === '服務合約'
   const buyPart = (l) => l.qty - Math.min(l.stockQty ?? 0, l.qty)
 
   /* ---------- 報價單項次 ---------- */
@@ -15,8 +13,6 @@ export function checkExtra(m, issues) {
     const itemNos = new Set(q.items.map((i) => i.no))
     for (const l of q.lines) {
       if (!itemNos.has(l.itemNo)) issues.push(`${tag} 內部項次 ${l.no} 掛在不存在的對外項次 ${l.itemNo}`)
-      const n = natureOf(l)
-      if (needsExpiry(n) && !(l.months > 0)) issues.push(`${tag} 內部項次 ${l.no}「${l.extName}」性質 ${n} 沒有期間（月）${q.status === '草稿' ? '（草稿，儲存時會被擋）' : ''}`)
       if (q.status !== '草稿') {
         if (buyPart(l) > 0 && l.unitCost === null) issues.push(`${tag} 內部項次 ${l.no}「${l.extName}」已回簽但成本未填`)
         if (buyPart(l) > 0 && l.vendor !== '自有工程' && !l.vendorQuoteFile && !l.bargaining) issues.push(`${tag} 內部項次 ${l.no}「${l.extName}」已回簽但沒有廠商報價單`)
@@ -49,29 +45,40 @@ export function checkExtra(m, issues) {
     const shippedQty = (sku) => ships.flatMap((s) => s.lines).filter((l) => l.sku === sku).reduce((n, l) => n + l.qty, 0)
     const directQty = (sku) => pos.flatMap((p) => p.lines).filter((l) => l.intSku === sku && l.route === '直送').reduce((n, l) => n + (l.delivered ?? 0), 0)
     const handedOver = (sku) => shippedQty(sku) + directQty(sku)
-    /* 到期項目：保固、維護、服務合約從驗收日起算；授權由工程確認起算（可待起算） */
-    for (const l of o.licenses) {
-      if (!kindKeys.has(l.kind)) issues.push(`${tag} 到期項目 ${l.name} 類型 ${l.kind} 不在到期類型清單`)
-      const line = lineOf(l.sku)
-      if (!line) { issues.push(`${tag} 到期項目 ${l.name}（${l.sku}）對不到報價單項次`); continue }
+    /* 設備（11/25 照現行 ERP）：需登錄的料號送達後才有；硬體一台一筆、授權一份一筆；登錄過的要有序號／金鑰與到期日 */
+    const devs = devices.filter((x) => x.orderId === o.id)
+    for (const x of devs) {
+      const t = `${tag} 設備 ${x.id}（${x.name}）`
+      if (x.soNo !== o.soNo || x.customer !== o.customer) issues.push(`${t} SO／客戶對不上`)
+      if (!requiresRegistration[x.sku]) issues.push(`${t} 料號 ${x.sku} 沒勾「出貨後需工程師登錄」卻有設備`)
+      const line = lineOf(x.sku)
+      if (!line) { issues.push(`${t} 對不到報價單項次`); continue }
       const n = natureOf(line)
-      const expectKind = n === '硬體' ? '保固' : n
-      if (l.kind !== expectKind) issues.push(`${tag} 到期項目 ${l.name} 類型 ${l.kind}，但報價單項次性質是 ${n}（應為 ${expectKind}）`)
-      if (l.qty !== line.qty) issues.push(`${tag} 到期項目 ${l.name} 數量 ${l.qty} ≠ 報價單項次 ${line.qty}`)
-      if (l.kind === '保固') {
-        if (l.months !== warrantyOf(l.sku)) issues.push(`${tag} 保固 ${l.name} 月數 ${l.months} ≠ 料號保固 ${warrantyOf(l.sku)}`)
-      } else if (line.months && l.months !== line.months) issues.push(`${tag} 到期項目 ${l.name} 月數 ${l.months} ≠ 報價單期間 ${line.months}`)
-      if (l.start && l.months && addMonths(l.start, l.months) !== l.expires) issues.push(`${tag} 到期項目 ${l.name} 起日 ${l.start} + ${l.months} 月 ≠ 到期 ${l.expires}`)
-      if (l.kind !== '授權' && o.acceptedAt && !l.start) issues.push(`${tag} 已驗收，${l.kind} ${l.name} 應有起日（驗收日）`)
-      if (l.kind !== '授權' && !o.acceptedAt && l.start) issues.push(`${tag} 未驗收，${l.kind} ${l.name} 不該有起日`)
-      if ((l.kind === '授權' || l.kind === '保固') && handedOver(l.sku) === 0) issues.push(`${tag} ${l.kind} ${l.name} 還沒交貨（出貨或直送）就有到期項目`)
+      if ((n === '授權') !== (x.kind === '授權')) issues.push(`${t} 種類 ${x.kind}，但報價單項次性質是 ${n}`)
+      if (x.kind === '硬體' && x.qty !== 1) issues.push(`${t} 硬體應一台一筆（數量 ${x.qty}）`)
+      if (x.registeredAt) {
+        if (!x.expires || !x.registeredBy) issues.push(`${t} 已登錄但缺到期日或登錄人`)
+        if (x.kind === '硬體' ? !x.serial : !x.licenseKey) issues.push(`${t} 已登錄但缺${x.kind === '硬體' ? '序號' : '金鑰'}`)
+        if (x.registeredAt < x.deliveredAt) issues.push(`${t} 登錄日早於送達日`)
+        if (x.registeredBy && !userNames.has(x.registeredBy)) issues.push(`${t} 登錄人 ${x.registeredBy} 不在人員清單`)
+      } else if (x.expires || x.serial || x.licenseKey) issues.push(`${t} 未登錄卻有序號／金鑰／到期日`)
+      if (x.customerNotifiedAt && (!x.expires || x.kind !== '授權' || !x.customerNotifiedBy || !userNames.has(x.customerNotifiedBy))) issues.push(`${t} 有通知客戶紀錄，但不是已登錄到期日的授權或通知人不在人員清單`)
+      const ship = ships.find((s) => s.shipNo === x.source)
+      if (ship) {
+        if (ship.status !== '已簽收' || ship.signedAt !== x.deliveredAt) issues.push(`${t} 來源出貨單 ${ship.shipNo} 未簽收或簽收日 ≠ 送達日 ${x.deliveredAt}`)
+      } else {
+        const po = pos.find((p) => x.source === `PO ${p.poNo}`)
+        const pl = po?.lines.find((l) => l.intSku === x.sku && l.route === '直送')
+        if (!pl) issues.push(`${t} 來源 ${x.source} 對不到已簽收出貨單或直送 PO`)
+        else if (!(pl.deliveries ?? []).some((d) => d.at === x.deliveredAt)) issues.push(`${t} 直送送達日 ${x.deliveredAt} 對不到 PO 送達紀錄`)
+      }
     }
     for (const l of q.lines) {
-      const n = natureOf(l)
-      const has = o.licenses.some((x) => x.sku === l.intSku)
-      if ((n === '維護合約' || n === '服務合約') && !has) issues.push(`${tag} 報價單項次「${l.extName}」是${n}，SO 成立時應產生到期項目`)
-      if (n === '授權' && handedOver(l.intSku) > 0 && !has) issues.push(`${tag} 授權「${l.extName}」已交貨但沒有到期項目`)
-      if (n === '硬體' && shippedQty(l.intSku) > 0 && !has) issues.push(`${tag} 硬體「${l.extName}」已出貨但沒有保固到期項目`)
+      if (!requiresRegistration[l.intSku]) continue
+      const got = devs.filter((x) => x.sku === l.intSku).reduce((n, x) => n + x.qty, 0)
+      const signed = ships.filter((s) => s.status === '已簽收').flatMap((s) => s.lines).filter((y) => y.sku === l.intSku).reduce((n, y) => n + y.qty, 0)
+      const arrived = signed + directQty(l.intSku)
+      if (got !== arrived) issues.push(`${tag}「${l.extName}」送達 ${arrived}，設備數量 ${got}（應一致）`)
     }
     /* 出貨單：只出經公司倉的量 */
     const viaWh = sp.lines.reduce((n, l) => n + l.stockNeed, 0)
@@ -241,4 +248,26 @@ export function checkExtra(m, issues) {
     o.milestones.forEach((x, i) => { if (!x.planInvoiceAt || !x.planPayAt) issues.push(`訂單 ${o.soNo} 第 ${i + 1} 期沒有預計開票日或預計付款日`); else if (x.planPayAt < x.planInvoiceAt) issues.push(`訂單 ${o.soNo} 第 ${i + 1} 期預計付款日早於預計開票日`) })
     if (o.acceptedAt && allPaid && !o.engClosedAt) issues.push(`訂單 ${o.soNo} 已驗收且收齊但沒有工程結案日，列表會一直顯示未結案`)
   }
+
+  /* ---------- 服務合約 ---------- */
+  const noRe = /^CON-\d{4}-\d{4}$/
+  for (const c of contracts) {
+    const t = `合約 ${c.contractNo}（${c.customer}）`
+    if (!noRe.test(c.contractNo)) issues.push(`${t} 編號格式應為 CON-YYYY-####`)
+    if (contracts.filter((x) => x.contractNo === c.contractNo).length > 1) issues.push(`${t} 編號重複`)
+    if (!CONTRACT_TYPES.includes(c.type)) issues.push(`${t} 類型 ${c.type} 不在五類`)
+    if (!customers.some((x) => x.name === c.customer)) issues.push(`${t} 客戶不在客戶主檔`)
+    if (c.end < c.start) issues.push(`${t} 迄日早於起日`)
+    if (!userIds.has(c.ownerId) || users.find((u) => u.id === c.ownerId)?.name !== c.owner) issues.push(`${t} 負責業務 ${c.owner}／${c.ownerId} 對不上`)
+    const sum = c.lines.reduce((n, l) => n + l.amount, 0)
+    if (sum !== c.amount) issues.push(`${t} 項目合計 ${sum} ≠ 金額 ${c.amount}`)
+    if (c.orderId) {
+      const o = orders.find((x) => x.id === c.orderId)
+      if (!o || o.soNo !== c.soNo || o.customer !== c.customer) issues.push(`${t} 關聯 SO ${c.soNo} 對不上`)
+    }
+    if (c.status !== '草稿' && (!c.activatedAt || !c.file || !(c.amount > 0))) issues.push(`${t} ${c.status}，但缺啟用時間、附件或金額`)
+    if (c.status === '已終止' && (!c.terminateReason || !c.terminatedAt)) issues.push(`${t} 已終止但缺原因或終止時間`)
+    if (c.status === '草稿' && (c.activatedAt || c.terminatedAt)) issues.push(`${t} 草稿不該有啟用／終止時間`)
+  }
+
 }

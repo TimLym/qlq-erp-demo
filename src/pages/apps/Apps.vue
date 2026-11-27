@@ -5,7 +5,7 @@ import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import { applications, type Application, type AppType, type Role } from '../../mock/data'
 import { useAppStore } from '../../stores/app'
-import { money, dateTime } from '../../utils/format'
+import { money, dateTime, localToday } from '../../utils/format'
 import { evaluate, type Facts } from '../../mock/routing'
 
 const route = useRoute()
@@ -101,7 +101,7 @@ function submit() {
   }
   const now = new Date()
   const amount = Number(form.value.amount ?? 0)
-  const ymd = now.toISOString().slice(0, 10)
+  const ymd = localToday(now)
   const appNo = `${c.slug.toUpperCase().slice(0, 3)}-${ymd.slice(0, 4)}-${ymd.slice(5, 7)}${ymd.slice(8, 10)}-${String(applications.length + 1).padStart(3, '0')}`
   const summary = c.fields.filter((f) => f.type !== 'file' && form.value[f.key] !== undefined && form.value[f.key] !== '').map((f) => `${f.label}：${f.type === 'number' ? money(Number(form.value[f.key])) : form.value[f.key]}`).join('；')
   const ev = c.noApproval ? undefined : evalOf(c, store.role, form.value)

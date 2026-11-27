@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { quotes, stock, shipments, natureOf, addMonths, warrantyOf, type Order, type Shipment, type LineNature } from '../mock/data'
+import { quotes, stock, shipments, requiresRegistration, type Order, type Shipment } from '../mock/data'
 import { useAppStore } from '../stores/app'
 import { supplyProgress } from '../utils/execProgress'
+import { localToday } from '../utils/format'
 
 const props = defineProps<{ order: Order | null }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'shipped', s: Shipment): void }>()
 const store = useAppStore()
 const open = computed({ get: () => !!props.order, set: (v) => { if (!v) emit('close') } })
 
-interface Pick { sku: string; name: string; need: number; batch: string; available: number; qty: number; unitCost: number; expires: string; hasLicense: boolean; nature: LineNature; months: number }
+interface Pick { sku: string; name: string; need: number; batch: string; available: number; qty: number; unitCost: number }
 const picks = ref<Pick[]>([])
 const note = ref('')
 watch(
@@ -40,14 +41,11 @@ watch(
         const avail = s.reservedFor === o.soNo ? s.reserved : s.qty - s.reserved
         const take = Math.min(avail, need)
         if (take <= 0) continue
-        const nature = natureOf(l)
-        const months = nature === '硬體' ? warrantyOf(l.intSku) : (l.months ?? 12)
-        const isLicense = nature === '授權'
-        list.push({ sku: l.intSku, name: l.extName, need: l.qty, batch: s.batch, available: avail, qty: take, unitCost: s.unitCost, expires: isLicense ? addMonths(new Date().toISOString().slice(0, 10), months) : '', hasLicense: isLicense, nature, months })
+        list.push({ sku: l.intSku, name: l.extName, need: l.qty, batch: s.batch, available: avail, qty: take, unitCost: s.unitCost })
         need -= take
       }
       /* 還沒到貨的量：列出來提醒，不擋這次出貨（之後再出剩餘項次） */
-      if (need > 0) list.push({ sku: l.intSku, name: l.extName, need: l.qty, batch: '（尚未到貨）', available: 0, qty: 0, unitCost: 0, expires: '', hasLicense: false, nature: natureOf(l), months: 0 })
+      if (need > 0) list.push({ sku: l.intSku, name: l.extName, need: l.qty, batch: '（尚未到貨）', available: 0, qty: 0, unitCost: 0 })
     })
     picks.value = list
     note.value = ''
@@ -58,7 +56,7 @@ const shortage = computed(() => picks.value.filter((p) => p.batch === '（尚未
 function confirm() {
   const o = props.order
   if (!o || !picks.value.some((p) => p.qty > 0)) return
-  const ymd = new Date().toISOString().slice(0, 10)
+  const ymd = localToday()
   const shipNo = `S-${ymd.slice(0, 4)}-${ymd.slice(5, 7)}${ymd.slice(8, 10)}-${String(shipments.length + 1).padStart(3, '0')}`
   const lines: Shipment['lines'] = []
   picks.value.forEach((p) => {
@@ -69,10 +67,8 @@ function confirm() {
       if (s.reservedFor === o.soNo) s.reserved -= p.qty
       s.qty -= p.qty
     }
+    /* 需登錄的料號：客戶簽收後才產生待註冊設備（由工程師登錄序號／金鑰與到期日） */
     lines.push({ sku: p.sku, name: p.name, qty: p.qty, batch: p.batch, unitCost: p.unitCost })
-    /* 授權：等工程上授權後確認實際起算日才有到期日；硬體：保固依料號月數，起日等驗收；維護／服務合約在 SO 成立時就產生 */
-    if (p.hasLicense) o.licenses.push({ id: `lic-${Date.now()}-${o.licenses.length + 1}`, kind: '授權', sku: p.sku, name: p.name, qty: p.qty, months: p.months, expires: '—' })
-    else if (p.nature === '硬體') o.licenses.push({ id: `lic-${Date.now()}-${o.licenses.length + 1}`, kind: '保固', sku: p.sku, name: `${p.name} 硬體保固`, qty: p.qty, months: p.months, expires: addMonths(ymd, p.months) })
   })
   const sh: Shipment = { id: `sh-${Date.now()}`, shipNo, soNo: o.soNo, orderId: o.id, customer: o.customer, at: ymd, by: store.currentUser.name, note: note.value.trim() || undefined, lines, status: '已出貨' }
   shipments.unshift(sh)
@@ -90,13 +86,13 @@ function confirm() {
     <template v-if="order">
       <p class="muted small">{{ order.soNo }} · {{ order.customer }}</p>
       <table class="plain-table">
-        <thead><tr><th>品項</th><th>批次</th><th class="num">出貨</th><th>到期</th></tr></thead>
+        <thead><tr><th>品項</th><th>批次</th><th class="num">出貨</th><th>簽收後</th></tr></thead>
         <tbody>
           <tr v-for="(p, i) in picks" :key="i" :class="{ later: p.batch === '（尚未到貨）' }">
             <td>{{ p.name }}<div class="muted small">{{ p.sku }} · 需要 {{ p.need }}</div></td>
             <td class="id">{{ p.batch }}<div v-if="p.available" class="muted small">可用 {{ p.available }}</div></td>
             <td class="num"><el-input-number v-model="p.qty" :min="0" :max="p.available" :precision="0" :controls="false" size="small" class="n" /></td>
-            <td><span v-if="p.hasLicense && p.qty > 0" class="muted small">授權 {{ p.months }} 個月，工程確認起算日</span><span v-else-if="p.nature === '硬體' && p.qty > 0" class="muted small">保固 {{ p.months }} 個月</span><span v-else class="muted small">—</span></td>
+            <td><span v-if="requiresRegistration[p.sku] && p.qty > 0" class="muted small">工程師登錄</span><span v-else class="muted small">—</span></td>
           </tr>
         </tbody>
       </table>

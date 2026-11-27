@@ -2,7 +2,7 @@
 import { computed, ref, onMounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { stock, stockHolds, deals, HOLD_TODAY, addDays, type StockHold } from '../../mock/data'
+import { stock, stockHolds, deals, TODAY, addDays, type StockHold } from '../../mock/data'
 import { useAppStore } from '../../stores/app'
 import { money } from '../../utils/format'
 
@@ -29,7 +29,7 @@ onMounted(async () => {
 const canHandle = computed(() => ['採購', '採購主管'].includes(store.role) && store.can('/inventory', 'edit'))
 const holds = computed(() => stockHolds.filter((h) => h.status === '待核准' || h.status === '保留中').sort((a, b) => (a.status === b.status ? a.requestedAt.localeCompare(b.requestedAt) : a.status === '待核准' ? -1 : 1)))
 const customerOf = (h: StockHold) => deals.find((d) => d.id === h.dealId)?.customer ?? ''
-const soon = (h: StockHold) => !!h.expiresAt && h.expiresAt <= addDays(HOLD_TODAY, 3)
+const soon = (h: StockHold) => !!h.expiresAt && h.expiresAt <= addDays(TODAY, 3)
 const approveDays = ref<Record<string, number>>({})
 const daysOf = (h: StockHold) => approveDays.value[h.id] ?? h.days
 function approve(h: StockHold) {

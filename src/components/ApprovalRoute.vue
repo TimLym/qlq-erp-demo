@@ -5,7 +5,7 @@ defineProps<{
   route: Role[]
   /** 目前關卡索引；等於長度表示全部完成 */
   current: number
-  status?: '待簽核' | '已核准' | '已退回' | '已收回'
+  status?: '待簽核' | '已核准' | '已退回' | '已收回' | '已取消'
   /** 用於預覽路由，不標示進度 */
   preview?: boolean
 }>()
@@ -17,9 +17,9 @@ defineProps<{
       v-for="(r, i) in route"
       :key="r + i"
       :class="{
-        done: !preview && i < current && status !== '已退回' && status !== '已收回',
+        done: !preview && i < current && status !== '已退回' && status !== '已收回' && status !== '已取消',
         now: !preview && i === current && status === '待簽核',
-        rejected: !preview && i === current && status === '已退回',
+        rejected: !preview && i === current && (status === '已退回' || status === '已取消'),
         recalled: !preview && i === current && status === '已收回',
         ceo: r === '執行長',
       }"

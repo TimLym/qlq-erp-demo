@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { milestoneTaxes, type Order } from '../mock/data'
 import { useAppStore } from '../stores/app'
-import { money } from '../utils/format'
+import { money, localToday } from '../utils/format'
 
 /* 通知會計收款／催收：只列已開票、還沒收款的期數；入帳仍由會計在應收頁做。訂單列表與訂單抽屜共用 */
 const props = defineProps<{ order: Order | null }>()
@@ -11,7 +11,7 @@ const emit = defineEmits<{ (e: 'close'): void }>()
 const store = useAppStore()
 
 const open = computed({ get: () => !!props.order, set: (v) => { if (!v) emit('close') } })
-const today = new Date().toISOString().slice(0, 10)
+const today = localToday()
 const msTax = computed(() => (props.order ? milestoneTaxes(props.order) : []))
 const rows = computed(() => (props.order ? props.order.milestones.map((m, i) => ({ m, i, late: !!m.planPayAt && m.planPayAt < today })).filter((r) => r.m.status === '已開票') : []))
 const picked = ref<number[]>([])

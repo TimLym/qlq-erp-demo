@@ -5,9 +5,9 @@ import { Paperclip, Upload, Plus, Delete, View, Download, DArrowLeft, DArrowRigh
 import UploadDialog from './UploadDialog.vue'
 import { routing } from '../mock/routing'
 import { useQuoteSubmit } from '../composables/useQuoteSubmit'
-import { quotes, orders, transferOf, vendors, milestonesFromTemplate, quoteTotal, quoteTaxTotal, lineCost, ownServices, stockHolds, TAX_RATE, type Quote, type QuoteItem, type QuoteLine, type LineNature, natureOf, hasExpiry } from '../mock/data'
+import { quotes, orders, transferOf, vendors, milestonesFromTemplate, quoteTotal, quoteTaxTotal, lineCost, ownServices, stockHolds, TAX_RATE, type Quote, type QuoteItem, type QuoteLine, type LineNature, natureOf } from '../mock/data'
 import { useAppStore } from '../stores/app'
-import { money, pct } from '../utils/format'
+import { money, pct, localToday } from '../utils/format'
 
 /*
  * 報價單版本工作區：一張版本就是一張工作單。
@@ -40,7 +40,7 @@ const w = (k: keyof typeof COLS) => ({ width: COLS[k] + 'px' })
 
 
 /* ---------- 草稿：對外與內部項次編輯 ---------- */
-const today = () => new Date().toISOString().slice(0, 10)
+const today = () => localToday()
 const vendorStatus = (name: string) => vendors.find((v) => v.name === name)?.status
 const isOwn = (l: QuoteLine) => l.vendor === '自有工程'
 /** 草稿勾自有工程：不用廠商報價單、不用庫存 */
@@ -267,12 +267,14 @@ function newQuote(from?: Quote) {
     items: from ? from.items.map((i) => ({ ...i })) : [blankItem(1)],
     lines: from ? from.lines.map((l) => ({ ...l, vendorQuoteFile: undefined })) : [blankLine(1, 1)],
   }
-  /* 續約商機的第一版：每條續約授權一個項次，數量照原授權 */
+  /* 續約商機的第一版：每個續約項目（設備或合約）一個項次，數量照原項目 */
   if (!from && d.renewalOfDealId && d.renewalItems?.length) {
-    const lic = (orders.find((o) => o.dealId === d.renewalOfDealId)?.licenses ?? []).filter((l) => d.renewalItems!.includes(l.id))
-    if (lic.length) {
-      nq.items = lic.map((l, i) => ({ no: i + 1, custSku: `${l.sku}-RNW`, custName: `${l.name} 續約`, desc: `原授權 ${l.expires} 到期`, qty: l.qty, unitPrice: 0 }))
-      nq.lines = lic.map((l, i) => ({ no: i + 1, itemNo: i + 1, extName: `${l.name} 續約`, vendorSku: `${l.sku}-RNW`, intSku: `${l.sku}-RNW`, qty: l.qty, vendor: '', unitCost: null, nature: l.kind === '服務合約' ? '服務合約' : l.kind === '維護合約' || l.kind === '保固' ? '維護合約' : '授權', months: l.months ?? 12 }))
+    const so = orders.find((o) => o.dealId === d.renewalOfDealId)
+    const src = so ? store.renewalSources(so).filter((x) => d.renewalItems!.includes(x.id)) : []
+    if (src.length) {
+      const natureOfSrc = (x: (typeof src)[number]): LineNature => (x.contract ? (['顧問', '駐點'].includes(x.contract.type) ? '服務合約' : '維護合約') : x.device?.kind === '授權' ? '授權' : '維護合約')
+      nq.items = src.map((x, i) => ({ no: i + 1, custSku: x.contract ? '' : `${x.sku}-RNW`, custName: `${x.name} ${x.device?.kind === '硬體' ? '延長保固' : '續約'}`, desc: `原${x.contract ? '合約' : x.device?.kind === '硬體' ? '保固' : '授權'} ${x.expires} 到期`, qty: x.qty, unitPrice: 0 }))
+      nq.lines = src.map((x, i) => ({ no: i + 1, itemNo: i + 1, extName: `${x.name} ${x.device?.kind === '硬體' ? '延長保固' : '續約'}`, vendorSku: x.contract ? '-' : `${x.sku}-RNW`, intSku: x.contract ? x.sku : `${x.sku}-RNW`, qty: x.qty, vendor: '', unitCost: null, nature: natureOfSrc(x) }))
     }
   }
   quotes.push(nq)
@@ -310,11 +312,9 @@ async function removeLine(l: QuoteLine) {
 }
 /** 必填：對外項次的產品、數量、單價；內部項次的 SKU、產品、數量，以及要採購的部分要有內部單價 */
 const lineCostMissing = (l: QuoteLine) => buyPart(l) > 0 && l.unitCost === null
-/* 授權、維護合約、服務合約要有期間（月），後面的到期項目靠它算 */
-const monthsMissing = (l: QuoteLine) => natureOf(l) !== '硬體' && hasExpiry(natureOf(l)) && !(l.months && l.months > 0)
 /*
  * 必填分兩段（1112 會議）：草稿隨時可存；上傳客戶回簽只檢查對客戶的項次（客戶簽的就是這些）；
- * 內部 SKU、成本、期間、廠商報價單等到上單送審時才檢查（useQuoteSubmit 的 blockers）。
+ * 內部 SKU、成本、廠商報價單等到上單送審時才檢查（useQuoteSubmit 的 blockers）。
  */
 const extValid = (x: Quote) => x.items.length > 0 && x.items.every((i) => i.custName.trim() && i.qty > 0 && (x.taxMode === '含稅' ? (i.unitPriceTax ?? 0) > 0 : i.unitPrice > 0))
 const EXT_REQUIRED_MSG = '對客戶的項次要有產品、數量、單價'
@@ -636,14 +636,12 @@ const statusTag = (s: Quote['status']) => (s === '草稿' ? 'amber' : 'olive')
                         <el-select :model-value="natureOf(l)" size="small" class="nature" style="width: 108px" @change="(v: LineNature) => (l.nature = v)">
                           <el-option value="硬體" label="硬體" /><el-option value="授權" label="授權" /><el-option value="維護合約" label="維護合約" /><el-option value="服務合約" label="服務合約" /><el-option value="單次服務" label="單次服務" />
                         </el-select>
-                        <el-input-number v-if="natureOf(l) !== '硬體' && hasExpiry(natureOf(l))" v-model="l.months" :min="1" :precision="0" :controls="false" size="small" class="months" placeholder="月" style="width: 64px" :class="{ invalid: showErrors && monthsMissing(l) }" />
-                        <span v-if="natureOf(l) !== '硬體' && hasExpiry(natureOf(l))" class="muted small">個月<span class="req">*</span></span>
                       </div>
                     </template>
                     <template v-else>
                       <div class="name">{{ l.intSku }}</div>
                       <div v-if="isOwn(l)" class="muted small sku">{{ serviceOf(l)?.name ?? l.extName }}</div>
-                      <div class="muted small sku">{{ natureOf(l) }}{{ l.months ? ` · ${l.months} 個月` : '' }}</div>
+                      <div class="muted small sku">{{ natureOf(l) }}</div>
                       <div v-if="stockPart(l) > 0 && !lineEditable" class="muted small">使用庫存</div>
                     </template>
                     <template v-if="lineEditable">
@@ -1464,10 +1462,6 @@ const statusTag = (s: Quote['status']) => (s === '草稿' ? 'amber' : 'olive')
   min-height: 28px;
   padding: 0 8px;
   font-size: 12px;
-}
-
-.lines.editing :deep(.nature-row .months) {
-  flex: none;
 }
 
 .opts {

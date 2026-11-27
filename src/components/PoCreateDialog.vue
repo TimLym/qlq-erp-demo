@@ -4,7 +4,7 @@ import { ElMessage } from 'element-plus'
 import { orders, deals, quotes, purchaseOrders, stock, natureOf, type PurchaseOrder, type PoLine, type Role, quoteTotal } from '../mock/data'
 import { routing, evaluate } from '../mock/routing'
 import { useAppStore } from '../stores/app'
-import { money } from '../utils/format'
+import { money, localToday } from '../utils/format'
 
 const props = defineProps<{ modelValue: boolean; soNo?: string }>()
 const emit = defineEmits<{ (e: 'update:modelValue', v: boolean): void; (e: 'created', poNos: string[]): void }>()
@@ -106,7 +106,7 @@ function submit() {
     return
   }
   const now = new Date()
-  const ymd = now.toISOString().slice(0, 10)
+  const ymd = localToday(now)
   const created: string[] = []
   /* 先把預估／實際成本快照下來：PO 一放進清單，來源就會從下拉消失，之後再讀 computed 會變 0 */
   const snap = { estCost: estCost.value, actualCost: actualCost.value, estMargin: estMargin.value, actualMargin: actualMargin.value, costUp: costUp.value, breach: marginBreach.value }

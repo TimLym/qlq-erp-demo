@@ -5,7 +5,7 @@ import { Plus, Delete } from '@element-plus/icons-vue'
 import { orders, quotes, stock, purchaseOrders, type PurchaseOrder } from '../mock/data'
 import { useAppStore } from '../stores/app'
 import { warehouseShortOf } from '../utils/execProgress'
-import { money } from '../utils/format'
+import { money, localToday } from '../utils/format'
 
 const props = defineProps<{ po: PurchaseOrder | null }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'received', po: PurchaseOrder): void }>()
@@ -81,7 +81,7 @@ const problems = computed(() =>
 function confirm() {
   const po = props.po
   if (!po || problems.value.length) return
-  const ymd = new Date().toISOString().slice(0, 10)
+  const ymd = localToday()
   const touched = new Set<string>()
   const batchesOf = new Map<string, string[]>()
   let batches = 0

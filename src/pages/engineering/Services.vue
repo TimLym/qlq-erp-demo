@@ -2,18 +2,19 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { orders, engGroups, hasExpiryDate, isOrderClosed, type Deal, type EngRequest, type License, type Order } from '../../mock/data'
+import { orders, engGroups, isOrderClosed, devices, REG_CHASE_DAYS, type Deal, type EngRequest, type Device, type Order } from '../../mock/data'
+import DeviceRegisterDialog from '../../components/DeviceRegisterDialog.vue'
 import { useAppStore } from '../../stores/app'
 import { useJump } from '../../composables/useJump'
 import EngSupportCard from '../../components/EngSupportCard.vue'
 import { ArrowDown, ArrowRight } from '@element-plus/icons-vue'
-import { localToday } from '../../utils/format'
 import { deployTickets } from '../../utils/execProgress'
+import { localToday } from '../../utils/format'
 
 /*
  * 工程服務：工程主管、工程師的工作頁（執行長檢視）。
  * 以「案件」為單位：商機階段或已成立 SO 都是同一個案件，底下是它的服務單。
- * 授權待起算、待結案是案件的狀態；派工、回報、起算、結案都在案件抽屜裡做。
+ * 待登錄設備、待結案是案件的狀態；派工、回報、登錄、結案都在案件抽屜裡做。
  * 服務單存在商機上、起算與結案存在 SO 上（同一份資料），商機與 SO 抽屜裡做的也會同步。
  */
 const store = useAppStore()
@@ -25,7 +26,7 @@ const canEdit = computed(() => store.can('/engineering/services', 'edit'))
 /* 工程師只看派給自己的服務單；組長另看派給本組的（由組長再派人）；工程主管、執行長看全部 */
 const mine = (t: EngRequest) => store.canSeeTicket(t)
 const DONE = ['已完成', '已取消']
-type Case = { d: Deal; o?: Order; tickets: EngRequest[]; all: EngRequest[]; pendingStart: License[]; toClose: boolean; closed: boolean }
+type Case = { d: Deal; o?: Order; tickets: EngRequest[]; all: EngRequest[]; pendingReg: Device[]; toClose: boolean; closed: boolean }
 const cases = computed<Case[]>(() =>
   store.scopedDeals
     .map((d) => {
@@ -37,20 +38,20 @@ const cases = computed<Case[]>(() =>
         o,
         tickets,
         all,
-        pendingStart: o ? o.licenses.filter((l) => !hasExpiryDate(l) && !!l.months) : [],
+        pendingReg: o ? devices.filter((x) => x.orderId === o.id && !x.registeredAt) : [],
         toClose: !!o && !o.engClosedAt && deployTickets(o).length > 0 && deployTickets(o).every((t) => DONE.includes(t.status)),
         closed: !!o?.engClosedAt,
       }
     })
     .filter((c) => c.tickets.length > 0),
 )
-const VIEWS = ['待派工', '待接受', '進行中', '待起算', '待結案', '已結案', '全部'] as const
+const VIEWS = ['待派工', '待接受', '進行中', '待登錄', '待結案', '已結案', '全部'] as const
 type View = (typeof VIEWS)[number]
 const match = (c: Case, v: View) =>
   v === '全部'
     ? true
-    : v === '待起算'
-      ? c.pendingStart.length > 0
+    : v === '待登錄'
+      ? c.pendingReg.length > 0
       : v === '待結案'
         ? c.toClose
         : v === '已結案'
@@ -109,17 +110,10 @@ function jumpSo(no: string) {
 }
 const openCount = (c: Case) => c.all.filter((t) => !DONE.includes(t.status)).length
 
-const startDlg = ref<{ open: boolean; o: Order | null; l: License | null; date: string }>({ open: false, o: null, l: null, date: '' })
-function openStart(o: Order, l: License) {
-  startDlg.value = { open: true, o, l, date: localToday() }
-}
-function confirmStart() {
-  const { o, l, date } = startDlg.value
-  if (!o || !l || !date) return
-  store.setLicenseStart(o, l, date)
-  startDlg.value.open = false
-  ElMessage.success(`${l.name} 起算 ${date}，到期 ${l.expires}`)
-}
+/* 設備登錄：序號／金鑰＋到期日（有「登錄序號／金鑰」功能權限才能按） */
+const regDevice = ref<Device | null>(null)
+const canRegister = computed(() => store.canFeature('registerDevice'))
+const overdueDays = (d: Device) => Math.round((new Date(localToday()).getTime() - new Date(d.deliveredAt).getTime()) / 86400000)
 async function engClose(o: Order) {
   const ok = await ElMessageBox.confirm(`${o.soNo} 工程結案？`, '工程結案', { confirmButtonText: '結案', cancelButtonText: '取消' }).then(() => true, () => false)
   if (!ok) return
@@ -159,7 +153,7 @@ async function engClose(o: Order) {
           </div>
           <div class="flags">
             <span v-if="c.tickets.some((t) => t.urgent && !DONE.includes(t.status))" class="tag red mini">急件</span>
-            <span v-if="c.pendingStart.length" class="tag amber mini">授權待起算 {{ c.pendingStart.length }}</span>
+            <span v-if="c.pendingReg.length" class="tag amber mini">待登錄 {{ c.pendingReg.length }}</span>
             <span v-if="c.toClose" class="tag slate mini">待結案</span>
             <span v-if="c.closed" class="tag teal mini">已結案</span>
           </div>
@@ -173,9 +167,9 @@ async function engClose(o: Order) {
               <td class="t-who">{{ t.assigneeIds.length ? t.assigneeIds.map(nameOf).join('、') : groupOf(t.groupId) ?? '—' }}</td>
               <td class="t-st"><span class="tag" :class="statusTag(t.status)">{{ t.status }}</span></td>
             </tr>
-            <tr v-for="l in c.pendingStart" :key="l.id" class="row" @click="openDealId = c.d.id">
+            <tr v-for="x in c.pendingReg" :key="x.id" class="row" @click="openDealId = c.d.id">
               <td class="t-no"></td>
-              <td><span class="tag amber mini">授權待起算</span> {{ l.name }} × {{ l.qty }}<div class="muted small">{{ l.months }} 個月</div></td>
+              <td><span class="tag mini" :class="overdueDays(x) > REG_CHASE_DAYS ? 'red' : 'amber'">待登錄</span> {{ x.name }}<template v-if="x.qty > 1"> × {{ x.qty }}</template><div class="muted small">送達 {{ x.deliveredAt }}，已 {{ overdueDays(x) }} 天</div></td>
               <td colspan="3"></td>
             </tr>
           </tbody>
@@ -197,12 +191,12 @@ async function engClose(o: Order) {
         <EngSupportCard :deal="openCase.d" :can-edit="false" :readonly="!canEdit" />
         <section v-if="openCase.o" class="close-out">
           <h3>工程收尾</h3>
-          <div v-for="l in openCase.o.licenses.filter((x) => !!x.months)" :key="l.id" class="line">
-            <span>{{ l.name }} × {{ l.qty }}</span>
-            <span v-if="hasExpiryDate(l)" class="muted small">起算 {{ l.start }}，到期 {{ l.expires }}</span>
+          <div v-for="x in devices.filter((y) => y.orderId === openCase!.o!.id)" :key="x.id" class="line">
+            <span>{{ x.name }}<template v-if="x.qty > 1"> × {{ x.qty }}</template></span>
+            <span v-if="x.registeredAt" class="muted small">{{ x.kind === '硬體' ? `序號 ${x.serial}，保固` : '授權' }}到期 {{ x.expires }}</span>
             <template v-else>
-              <span class="tag amber mini">待起算</span>
-              <el-button v-if="canEdit" size="small" type="primary" plain @click="openStart(openCase.o!, l)">確認起算日</el-button>
+              <span class="tag mini" :class="overdueDays(x) > REG_CHASE_DAYS ? 'red' : 'amber'">待登錄 {{ overdueDays(x) }} 天</span>
+              <el-button v-if="canRegister" size="small" type="primary" plain @click="regDevice = x">登錄</el-button>
             </template>
           </div>
           <div class="line">
@@ -217,17 +211,7 @@ async function engClose(o: Order) {
       </div>
     </el-drawer>
 
-    <el-dialog v-model="startDlg.open" :title="startDlg.l ? `確認起算日｜${startDlg.l.name}` : ''" width="420px" append-to-body>
-      <el-form label-position="top" @submit.prevent>
-        <el-form-item label="起算日" required>
-          <el-date-picker v-model="startDlg.date" type="date" value-format="YYYY-MM-DD" style="width: 100%" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="startDlg.open = false">取消</el-button>
-        <el-button type="primary" :disabled="!startDlg.date" @click="confirmStart">確認</el-button>
-      </template>
-    </el-dialog>
+    <DeviceRegisterDialog :device="regDevice" @close="regDevice = null" />
   </div>
 </template>
 

@@ -32,7 +32,7 @@ function submit() {
   const o = props.order
   if (!o || pick.value === null) return
   const m = o.milestones[pick.value]
-  store.requestBilling(o, pick.value)
+  if (!store.requestBilling(o, pick.value)) return
   ElMessage.success(`已通知財務開立第 ${pick.value + 1} 期「${m?.label ?? ''}」發票`)
   emit('close')
 }

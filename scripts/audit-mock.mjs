@@ -68,8 +68,9 @@ for (const d of deals) {
   else {
     if (o.customer !== d.customer) issues.push(`商機 ${d.dealNo} 續約自 ${o.dealNo} 但客戶不同`)
     if (!orders.some((x) => x.dealId === o.id)) issues.push(`商機 ${d.dealNo} 續約自 ${o.dealNo}，但原商機沒有成立的 SO`)
-    const licIds = orders.filter((x) => x.dealId === o.id).flatMap((x) => x.licenses.map((l) => l.id))
-    for (const sn of d.renewalItems ?? []) if (!licIds.includes(sn)) issues.push(`商機 ${d.dealNo} 的續約項目 ${sn} 不在原 SO 的授權裡`)
+    const soIds = orders.filter((x) => x.dealId === o.id).map((x) => x.id)
+    const srcIds = [...m.devices.filter((x) => soIds.includes(x.orderId) && x.expires).map((x) => x.id), ...m.contracts.filter((c) => soIds.includes(c.orderId) && c.status === '生效').map((c) => c.id)]
+    for (const sn of d.renewalItems ?? []) if (!srcIds.includes(sn)) issues.push(`商機 ${d.dealNo} 的續約項目 ${sn} 不是原 SO 已登錄的設備或生效中的合約`)
   }
 }
 // SO已成立商機 → 必須有訂單與已送審的報價回簽版本
