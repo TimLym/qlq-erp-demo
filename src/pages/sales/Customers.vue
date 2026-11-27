@@ -7,6 +7,10 @@ import { Plus } from '@element-plus/icons-vue'
 import { customers, deals, orders, isGuarantee, type Customer, type CustomerDept } from '../../mock/data'
 import { useAppStore } from '../../stores/app'
 import { money } from '../../utils/format'
+import ListGrid from '../../components/ListGrid.vue'
+import { countBucket, type ListCol } from '../../utils/listGrid'
+import { esc } from '../../utils/html'
+import { pickFilter } from '../../utils/checkFilter'
 
 const store = useAppStore()
 const router = useRouter()
@@ -120,6 +124,25 @@ function goDeal(id: string) {
   openId.value = null
   router.push({ path: '/sales/pipeline', query: { deal: id } })
 }
+/* 客戶清單欄位（共用 ListGrid） */
+type Cell = { data?: Customer }
+const COUNT_ORDER = ['無', '1–2', '3–5', '6 以上']
+const columns: ListCol<Customer>[] = [
+  { field: 'name', headerName: '客戶', pinned: 'left', getQuickFilterText: (p) => `${p.data.name} ${p.data.note ?? ''}`, cellRenderer: (p: Cell) => (p.data ? `<b>${esc(p.data.name)}</b>${p.data.note ? `<div class="sub">${esc(p.data.note)}</div>` : ''}` : '') },
+  { field: 'taxId', headerName: '統一編號', cellRenderer: (p: Cell) => `<span class="num">${esc(p.data?.taxId)}</span>` },
+  { field: 'industry', headerName: '產業' },
+  { field: 'type', headerName: '類型', cellRenderer: (p: Cell) => (p.data ? `<span class="tag ${p.data.type === '中間商' ? 'slate' : 'teal'}">${esc(p.data.type)}</span>` : '') },
+  { colId: 'depts', headerName: '部門', valueGetter: (p) => p.data?.depts.map((d) => `${d.name} ${d.contact ?? ''}`).join(' ') ?? '', filterBy: (r) => `${r.depts.length} 個`, cellRenderer: (p: Cell) => esc(p.data?.depts.map((d) => d.name).join('、')) },
+  { colId: 'deals', headerName: '進行中商機', type: 'rightAligned', valueGetter: (p) => (p.data ? activeDeals(p.data).length : 0), ...pickFilter<Customer>((r) => countBucket(activeDeals(r).length), COUNT_ORDER), cellRenderer: (p: Cell) => (p.data ? `<span class="num">${activeDeals(p.data).length || '—'}</span>` : '') },
+  { colId: 'orders', headerName: '訂單', type: 'rightAligned', valueGetter: (p) => (p.data ? orderCount(p.data) : 0), ...pickFilter<Customer>((r) => countBucket(orderCount(r)), COUNT_ORDER), cellRenderer: (p: Cell) => (p.data ? `<span class="num">${orderCount(p.data) || '—'}</span>` : '') },
+  { field: 'owner', headerName: '負責業務', valueFormatter: (p) => p.value ?? '—' },
+  { field: 'status', headerName: '狀態', cellRenderer: (p: Cell) => (p.data ? `<span class="tag ${p.data.status === '正常' ? 'olive' : 'red'}">${esc(p.data.status)}</span>` : '') },
+]
+function openRow(c: Customer) {
+  openId.value = c.id
+  tab.value = 'basic'
+  editing.value = false
+}
 function newDealFor(c: Customer) {
   openId.value = null
   router.push({ path: '/sales/pipeline', query: { new: '1', customer: c.name } })
@@ -144,25 +167,7 @@ function newDealFor(c: Customer) {
       <button type="button" class="chip" :class="{ on: type === '中間商' }" @click="type = '中間商'">中間商<span class="count">{{ customers.filter((c) => c.type === '中間商').length }}</span></button>
     </div>
 
-    <section class="panel">
-      <table class="plain-table">
-        <thead><tr><th>客戶</th><th>統一編號</th><th>產業</th><th>類型</th><th>部門</th><th class="num">進行中商機</th><th class="num">訂單</th><th>負責業務</th><th>狀態</th></tr></thead>
-        <tbody>
-          <tr v-for="c in list" :key="c.id" class="row" @click="openId = c.id; tab = 'basic'; editing = false">
-            <td><b>{{ c.name }}</b><div v-if="c.note" class="muted small">{{ c.note }}</div></td>
-            <td class="id">{{ c.taxId }}</td>
-            <td>{{ c.industry }}</td>
-            <td><span class="tag" :class="c.type === '中間商' ? 'slate' : 'teal'">{{ c.type }}</span></td>
-            <td class="depts">{{ c.depts.map((d) => d.name).join('、') }}</td>
-            <td class="num">{{ activeDeals(c).length || '—' }}</td>
-            <td class="num">{{ orderCount(c) || '—' }}</td>
-            <td>{{ c.owner ?? '—' }}</td>
-            <td><span class="tag" :class="c.status === '正常' ? 'olive' : 'red'">{{ c.status }}</span></td>
-          </tr>
-          <tr v-if="!list.length"><td colspan="9" class="muted">沒有符合的客戶</td></tr>
-        </tbody>
-      </table>
-    </section>
+    <ListGrid :rows="list" :columns="columns" storage-key="customer-list" empty-text="沒有符合的客戶" @row-click="openRow" />
 
     <el-drawer :model-value="!!current" direction="btt" size="100%" :with-header="false" destroy-on-close class="deal-drawer" modal-class="deal-drawer-mask" @update:model-value="(v: boolean) => { if (!v) openId = null }">
       <div v-if="current" class="drawer">
@@ -336,10 +341,6 @@ function newDealFor(c: Customer) {
 
 .row {
   cursor: pointer;
-}
-
-.depts {
-  max-width: 260px;
 }
 
 .drawer {

@@ -1647,13 +1647,6 @@ export const useAppStore = defineStore('app', () => {
     return true
   }
 
-  /* 合約結束日：業務填（可從驗收完成起算），過了就不能合約變更 */
-  function setContractEnd(o: Order, date: string) {
-    if (o.contractEndAt === date) return
-    logOrder(o, '合約', `合約結束日 ${o.contractEndAt ?? '（未填）'} → ${date || '（未填）'}`)
-    o.contractEndAt = date || undefined
-  }
-
   /* 工程結案：工程提出結案，SO 才能整案結案（另需已驗收、全部收款） */
   function closeEngineering(o: Order): boolean {
     if (o.engClosedAt) return false
@@ -1764,7 +1757,6 @@ export const useAppStore = defineStore('app', () => {
     logOrder,
     setNextAction,
     closeEngineering,
-    setContractEnd,
     createGuarantee,
     voidGuarantee,
     signOff,

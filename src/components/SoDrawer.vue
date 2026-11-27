@@ -24,11 +24,12 @@ import UploadDialog from './UploadDialog.vue'
 import BillingRequestDialog from './BillingRequestDialog.vue'
 import CollectNoticeDialog from './CollectNoticeDialog.vue'
 import AcceptDialog from './AcceptDialog.vue'
-import { supplyProgress, canAccept, billingProgress, remainingToShip, pctText, deployTickets } from '../utils/execProgress'
+import { canAccept, remainingToShip, deployTickets, execStages, finStages } from '../utils/execProgress'
+import SoStageBar from './SoStageBar.vue'
 
 /*
- * 單張訂單的抽屜：header 說「哪一張、誰的、多少錢」；摘要四塊（供應商採購、工程、開票、收款進度）與三個動作（開票、收款、驗收）；
- * 明細與操作各回自己的頁簽（請款與財務、交付與授權、紀錄與附件），同一種資訊只出現在一個地方。
+ * 單張訂單的抽屜（2026-11-27 排版）：表頭右上依狀態只亮一顆主要按鈕；下方一行階段列（執行階段＋財務階段，滑過看明細）；
+ * 左邊頁簽、右欄（下一步、合約、毛利、留言）各自捲動。驗收在「交付與授權」頁簽。
  * 由下往上滑入、只蓋主內容區，全站抽屜統一（Pipeline、CRM、訂單）。
  */
 const props = defineProps<{ orderId: string | null }>()
@@ -47,7 +48,7 @@ const o = computed(() => orders.find((x) => x.id === props.orderId))
  * SO 是案件成立後的資料主體：訂單明細（成立時快照）、請款、交付、工程、留言、附件都在這裡，
  * 各角色打開同一張 SO，只看到和自己工作有關的頁簽與欄位，不用回 Pipeline。
  */
-type Tab = 'lines' | 'finance' | 'delivery' | 'eng' | 'comments' | 'records'
+type Tab = 'lines' | 'finance' | 'delivery' | 'eng' | 'records'
 const tab = ref<Tab>('lines')
 /* 頁面權限：銷售訂單只有「檢視」時，商務、財務動作都不開；工程動作（起算、結案）仍依派工關係 */
 const canOperatePage = computed(() => store.can('/sales/orders', 'edit'))
@@ -61,7 +62,6 @@ const showTab = computed<Record<Tab, boolean>>(() => {
     finance: !isG.value && ['業務', '業務主管', '執行長', '財務主管', '會計'].includes(r),
     delivery: ['業務', '業務主管', '執行長', '採購', '工程主管', '工程師'].includes(r),
     eng: ['業務', '業務主管', '執行長', '工程主管', '工程師'].includes(r),
-    comments: true,
     records: true,
   }
 })
@@ -75,23 +75,18 @@ watch(() => props.orderId, () => {
 })
 
 const deal = computed(() => (o.value ? deals.find((d) => d.id === o.value!.dealId) : undefined))
-/*
- * 摘要四塊（規劃_訂單執行進度.md）：供應商採購（下單、進貨、入庫、出貨＝到客戶）、工程（部署服務單）、
- * 開票與收款（含稅金額、％、筆數）。百分比照未稅售價加權。
- */
+/* 階段列：執行階段（接單→下單→進貨→入庫→出貨→到貨）＋財務階段（開票→收款）；百分比照未稅售價加權 */
 const today = localToday()
-const supply = computed(() => (o.value ? supplyProgress(o.value) : null))
 const acc = computed(() => (o.value ? canAccept(o.value) : { ok: false, reason: '' }))
 /* 金額看含稅或未稅：跟 SO 列表同一個個人設定 */
 const taxOn = computed(() => store.soTaxView === '含稅')
 const amt = (n: number) => (taxOn.value ? withTax(n) : n)
-const bp = computed(() => (o.value ? billingProgress(o.value, taxOn.value) : null))
+const stages = computed(() => (o.value ? execStages(o.value) : []))
+const fin = computed(() => (o.value && seeMoney.value && !isG.value ? finStages(o.value, taxOn.value) : null))
 const msTax = computed(() => (o.value ? milestoneTaxes(o.value) : []))
 const billing = ref<{ order: Order; index?: number } | null>(null)
 const collecting = ref<Order | null>(null)
 const accepting = ref<Order | null>(null)
-const barW = (amt: number) => `${bp.value && bp.value.total ? Math.min(100, Math.round((amt / bp.value.total) * 100)) : 0}%`
-const pctCls = (v: number | null | undefined) => (v === null || v === undefined ? '' : v >= 1 ? 'done' : v > 0 ? 'part' : '')
 
 /* 保證單：不計業績、可派工；不請款、不出貨、不合約變更；議價完上單核准轉正式 SO */
 const isG = computed(() => !!o.value && isGuarantee(o.value))
@@ -168,7 +163,6 @@ const quoteLabel = computed(() => {
   const q = o.value ? quotes.find((x) => x.id === o.value!.quoteId) : undefined
   return q ? `報價 v${q.version}${q.signbackFile ? `　·　客戶回簽 ${q.signbackFile}` : ''}` : ''
 })
-const caseCommentCount = computed(() => (deal.value ? store.comments.filter((c) => c.dealId === deal.value!.id).length : 0))
 const kb = (n: number) => (n >= 1024 ? `${(n / 1024).toFixed(1)} MB` : `${n} KB`)
 const isRenewal = computed(() => !!deal.value?.renewalOfDealId)
 const closed = computed(() => !!o.value && isOrderClosed(o.value))
@@ -251,29 +245,8 @@ const msTag: Record<string, string> = { 待請款: 'slate', 已申請: 'amber', 
 /* 合約變更：已核准版本要改，單一入口在這裡（接單到已入庫之間） */
 const changeDeal = ref<string | null>(null)
 const changeQuoteId = ref<string | undefined>()
-/* 合約變更：合約結束日前都可以（1112 會議：收款後也可能要變更）；沒有變更中的版本、未結案；負責業務、業務主管、執行長可做 */
-const contractEnded = computed(() => !!o.value?.contractEndAt && o.value.contractEndAt < today)
-const canChange = computed(() => !!o.value && canOperatePage.value && !o.value.changeQuoteId && !closed.value && !contractEnded.value)
-const changeHint = computed(() => (!o.value ? '' : contractEnded.value ? `合約已於 ${o.value.contractEndAt} 結束` : closed.value ? '已結案' : ''))
-
-/* 合約結束日：業務填；可從驗收完成日起算一年 */
-const endEditing = ref(false)
-const endDraft = ref('')
-const acceptedAt = computed(() => o.value?.acceptedAt)
-function editEnd() {
-  endDraft.value = o.value?.contractEndAt ?? ''
-  endEditing.value = true
-}
-function endFromAccept() {
-  if (!acceptedAt.value) return
-  const d = new Date(acceptedAt.value)
-  d.setFullYear(d.getFullYear() + 1)
-  endDraft.value = d.toISOString().slice(0, 10)
-}
-function saveEnd() {
-  if (o.value) store.setContractEnd(o.value, endDraft.value ?? '')
-  endEditing.value = false
-}
+/* 合約變更：結案前都可以（1112 會議：收款後也可能要變更）；沒有變更中的版本；負責業務、業務主管、執行長可做 */
+const canChange = computed(() => !!o.value && canOperatePage.value && !o.value.changeQuoteId && !closed.value)
 const orderStatus = computed(() => (!o.value ? '' : voided.value ? '已作廢' : isG.value ? '保證單' : closed.value ? '結案' : o.value.changeQuoteId ? '合約變更中' : o.value.acceptedAt ? `已驗收 ${o.value.acceptedAt}` : '執行中'))
 const statusCls = computed(() => (voided.value ? 'slate' : isG.value ? 'amber' : closed.value ? 'olive' : o.value?.changeQuoteId ? 'amber' : o.value?.acceptedAt ? 'olive' : 'teal'))
 function startChange() {
@@ -378,6 +351,32 @@ async function renewFromSo() {
     openDeal(r.deal.id)
   }
 }
+
+/* 右上角：依狀態只亮一顆主要按鈕（待簽收 → 客戶簽收；到開票日 → 通知開票；過了預計收款日 → 通知收款），其他收進「⋯」 */
+type Act = { key: string; label: string; run: () => void }
+const billIdx = computed(() => (o.value ? o.value.milestones.findIndex((m) => m.status === '待請款') : -1))
+const dueBillIdx = computed(() => (o.value ? o.value.milestones.findIndex((m) => m.status === '待請款' && !!m.planInvoiceAt && m.planInvoiceAt <= today) : -1))
+const lateCollect = computed(() => !!o.value && o.value.milestones.some((m) => m.status === '已開票' && !!m.planPayAt && m.planPayAt < today))
+const opsLive = computed(() => !!o.value && canOps.value && !isG.value && !closed.value && !voided.value)
+const primaryAct = computed<Act | null>(() => {
+  const x = o.value
+  if (!x || !opsLive.value) return null
+  if (canSign.value) return { key: 'sign', label: '客戶簽收', run: () => (shipping.value = x) }
+  if (dueBillIdx.value >= 0) return { key: 'bill', label: '通知開票', run: () => (billing.value = { order: x, index: dueBillIdx.value }) }
+  if (lateCollect.value) return { key: 'collect', label: '通知收款', run: () => (collecting.value = x) }
+  return null
+})
+const moreActs = computed<Act[]>(() => {
+  const x = o.value
+  if (!x || !opsLive.value) return []
+  const list: Act[] = []
+  if (billIdx.value >= 0 && primaryAct.value?.key !== 'bill') list.push({ key: 'bill', label: '通知開票', run: () => (billing.value = { order: x, index: billIdx.value }) })
+  if (x.milestones.some((m) => m.status === '已開票') && primaryAct.value?.key !== 'collect') list.push({ key: 'collect', label: '通知收款', run: () => (collecting.value = x) })
+  return list
+})
+function runMore(key: string) {
+  moreActs.value.find((a) => a.key === key)?.run()
+}
 </script>
 
 <template>
@@ -402,41 +401,35 @@ async function renewFromSo() {
             <el-button v-if="!voided" @click="startVoid">作廢</el-button>
           </template>
           <template v-else-if="canOps">
-            <el-button v-if="!o.acceptedAt && !closed" type="primary" :disabled="!acc.ok" :title="acc.reason" @click="accepting = o">驗收</el-button>
             <template v-if="closed">
-              <el-button v-if="renewalDeal" @click="openDeal(renewalDeal.id)">續約商機 {{ renewalDeal.dealNo }}</el-button>
-              <el-button v-else @click="renewFromSo">續約</el-button>
+              <el-button v-if="renewalDeal" type="primary" @click="openDeal(renewalDeal.id)">續約商機 {{ renewalDeal.dealNo }}</el-button>
+              <el-button v-else type="primary" @click="renewFromSo">續約</el-button>
             </template>
-            <el-button v-else-if="o.changeQuoteId" @click="openChange">繼續合約變更</el-button>
-            <el-button v-else :disabled="!canChange" :title="changeHint" @click="startChange">合約變更</el-button>
+            <template v-else>
+              <el-button v-if="primaryAct" type="primary" @click="primaryAct.run()">{{ primaryAct.label }}</el-button>
+              <el-button v-if="o.changeQuoteId" @click="openChange">繼續合約變更</el-button>
+              <el-button v-else :disabled="!canChange" @click="startChange">合約變更</el-button>
+              <el-dropdown v-if="moreActs.length" trigger="click" @command="runMore">
+                <el-button aria-label="更多動作" class="more-btn">⋯</el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item v-for="a in moreActs" :key="a.key" :command="a.key">{{ a.label }}</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+            </template>
           </template>
           <el-button @click="emit('close')">關閉</el-button>
         </div>
       </header>
 
-      <!-- 摘要：所有頁簽都看得到 -->
+      <!-- 階段列：所有頁簽都看得到 -->
       <div class="summary" :class="{ done: closed }">
-        <div v-if="supply && supply.ordered !== null" class="sum-block">
-          <span class="sum-label">執行進度</span>
-          <div class="cps">
-            <span class="cp" :class="pctCls(supply.ordered)">下單 {{ pctText(supply.ordered) }}</span>
-            <span class="cp" :class="pctCls(supply.received)">進貨 {{ pctText(supply.received) }}</span>
-            <span v-if="supply.stocked !== null" class="cp" :class="pctCls(supply.stocked)">入庫 {{ pctText(supply.stocked) }}</span>
-            <span class="cp" :class="pctCls(supply.delivered)" title="到客戶：公司倉的貨客戶簽收出貨單、直送的貨採購登記送達">出貨 {{ pctText(supply.delivered) }}</span>
-            <span v-if="supply.pendingSign" class="cp wait">待簽收 {{ supply.pendingSign }}</span>
-          </div>
-        </div>
-        <div v-if="seeMoney && !isG && bp" class="sum-block fin">
-          <span class="sum-label">財務進度（{{ store.soTaxView }}）</span>
-          <div class="fin-bar"><span class="paid" :style="{ width: barW(bp.paid) }"></span><span class="inv" :style="{ width: barW(bp.invoiced - bp.paid) }"></span></div>
-          <div class="fin-nums">
-            <span>已收款 <b class="num">{{ money(bp.paid) }}</b></span>
-            <span>已開票未收 <b class="num">{{ money(bp.invoiced - bp.paid) }}</b></span>
-            <span class="un">未開票 <b class="num">{{ money(bp.uninvoiced) }}</b></span>
-          </div>
-        </div>
+        <SoStageBar :exec="stages" :fin="fin" />
       </div>
 
+      <div class="body">
+      <div class="body-main">
       <el-tabs v-model="tab" class="tabs">
         <el-tab-pane label="訂單明細" name="lines">
           <div class="section lines-page">
@@ -476,30 +469,6 @@ async function renewFromSo() {
               </table>
               <p v-else class="muted small">尚無訂單明細。</p>
             </div>
-            <aside class="lines-side">
-              <section v-if="showDealLink" class="side-card">
-                <div class="sub-head">
-                  <h3 class="sub">下一步</h3>
-                  <el-button v-if="canOps" size="small" @click="editNext">編輯</el-button>
-                </div>
-                <p class="next-text">{{ deal?.nextAction || '—' }}<NextHistory v-if="deal" :deal="deal" /></p>
-              </section>
-              <section v-if="!isG" class="side-card">
-                <div class="sub-head">
-                  <h3 class="sub">合約結束日</h3>
-                  <el-button v-if="canOps" size="small" @click="editEnd">編輯</el-button>
-                </div>
-                <p class="next-text"><span :class="{ late: contractEnded }">{{ o.contractEndAt ?? '—' }}</span><span v-if="contractEnded" class="muted small">　已結束，不能合約變更</span></p>
-              </section>
-              <section v-if="seeMoney" class="side-card">
-                <h3 class="sub">毛利</h3>
-                <dl class="kv-rows">
-                  <dt>預估成本</dt><dd class="num">{{ money(o.cost) }}</dd>
-                  <dt>實際成本</dt><dd class="num"><b>{{ money(actualCost) }}</b></dd>
-                  <dt>毛利率</dt><dd class="num"><b>{{ pct((o.amount - actualCost) / o.amount) }}</b></dd>
-                </dl>
-              </section>
-            </aside>
           </div>
         </el-tab-pane>
 
@@ -538,6 +507,17 @@ async function renewFromSo() {
 
         <el-tab-pane v-if="showTab.delivery" label="交付與授權" name="delivery">
           <div class="section">
+            <div v-if="!isG" class="sub-head accept-head">
+              <h3 class="sub">驗收</h3>
+              <div class="sub-acts">
+                <template v-if="o.acceptedAt"><span class="tag olive">已驗收 {{ o.acceptedAt }}</span><span v-if="o.acceptedBy" class="muted small">{{ o.acceptedBy }}</span></template>
+                <template v-else-if="canOps && !closed">
+                  <span v-if="!acc.ok" class="muted small">{{ acc.reason }}</span>
+                  <el-button size="small" type="primary" :disabled="!acc.ok" @click="accepting = o">驗收</el-button>
+                </template>
+                <span v-else class="muted small">未驗收</span>
+              </div>
+            </div>
             <h3 class="sub">採購單</h3>
             <table v-if="soPos.length" class="plain-table inner">
               <thead><tr><th>採購單（PO）</th><th>供應商</th><th>項次</th><th>狀態</th><th>預計交期</th></tr></thead>
@@ -636,12 +616,6 @@ async function renewFromSo() {
           </div>
         </el-tab-pane>
 
-        <el-tab-pane :label="`留言（${caseCommentCount}）`" name="comments">
-          <div class="section">
-            <CaseComments v-if="deal" :deal="deal" :can-manage-members="canManageMembers" :active="tab === 'comments'" @add-member="membersOpen = true" />
-          </div>
-        </el-tab-pane>
-
         <el-tab-pane label="附件與紀錄" name="records">
           <div class="section">
             <div class="sub-head">
@@ -679,6 +653,47 @@ async function renewFromSo() {
           </div>
         </el-tab-pane>
       </el-tabs>
+      </div>
+
+      <!-- 右欄：下一步、合約、毛利固定在上方；留言清單自己捲動、輸入框在底部 -->
+      <aside class="side">
+        <div class="side-info">
+          <dl class="side-kv">
+            <template v-if="showDealLink">
+              <dt>下一步</dt>
+              <dd>
+                <span class="next-text">{{ deal?.nextAction || '—' }}</span><NextHistory v-if="deal" :deal="deal" />
+                <a v-if="canOps" class="link small edit-link" @click="editNext">編輯</a>
+              </dd>
+            </template>
+            <template v-if="!isG">
+              <dt>合約</dt>
+              <dd>
+                <div v-for="c in soContracts" :key="c.id" class="ctr-row">
+                  <div class="ctr-main">
+                    <span>{{ c.type }}</span>
+                    <span class="id">至 {{ c.end }}</span>
+                    <span v-if="contractState(c) !== '生效'" class="tag" :class="CTONE[contractState(c)]">{{ contractState(c) }}</span>
+                    <a class="link small edit-link" @click="ctrOpen = c">編輯</a>
+                  </div>
+                  <div class="muted small id">{{ c.contractNo }}</div>
+                </div>
+                <span v-if="!soContracts.length && !canNewContract" class="muted">—</span>
+                <a v-if="canNewContract" class="link small" @click="ctrNew = true">建立合約</a>
+              </dd>
+            </template>
+            <template v-if="seeMoney">
+              <dt>毛利</dt>
+              <dd class="num"><b>{{ pct((o.amount - actualCost) / o.amount) }}</b><span class="muted small">　實際成本 {{ money(actualCost) }}</span></dd>
+            </template>
+          </dl>
+        </div>
+        <div class="side-comments">
+          <h3 class="sub">留言</h3>
+          <CaseComments v-if="deal" :deal="deal" fill :can-manage-members="canManageMembers" @add-member="membersOpen = true" />
+        </div>
+      </aside>
+      </div>
     </div>
 
     <ShipmentDrawer :order="shipping ?? (resign ? o ?? null : null)" :shipment="resign" @close="shipping = null; resign = null" @signed="onSigned" @resigned="onResigned" />
@@ -687,16 +702,6 @@ async function renewFromSo() {
     <BillingRequestDialog :order="billing?.order ?? null" :index="billing?.index" @close="billing = null" />
     <CollectNoticeDialog :order="collecting" @close="collecting = null" />
     <AcceptDialog :order="accepting" @close="accepting = null" />
-    <el-dialog v-model="endEditing" title="合約結束日" width="420px" append-to-body>
-      <div class="end-form">
-        <el-date-picker v-model="endDraft" type="date" value-format="YYYY-MM-DD" style="width: 100%" />
-        <el-button v-if="acceptedAt" size="small" @click="endFromAccept">驗收完成起算一年（{{ acceptedAt }}）</el-button>
-      </div>
-      <template #footer>
-        <el-button @click="endEditing = false">取消</el-button>
-        <el-button type="primary" @click="saveEnd">儲存</el-button>
-      </template>
-    </el-dialog>
     <el-dialog v-model="voidOpen" :title="o ? `作廢保證單 ${o.soNo}` : ''" width="520px" append-to-body>
       <el-form label-position="top">
         <el-form-item label="原因" required>
@@ -762,8 +767,143 @@ async function renewFromSo() {
 .drawer {
   display: flex;
   flex-direction: column;
-  min-height: 100%;
+  height: 100%;
   width: 100%;
+  overflow: hidden;
+}
+
+.head,
+.summary {
+  flex: none;
+}
+
+/* 左邊頁簽、右欄各自捲動，互不影響 */
+.body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.body-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-y: auto;
+}
+
+.body-main .tabs :deep(.el-tabs__header) {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface);
+}
+
+.side {
+  flex: 0 0 380px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+  background: var(--paper);
+}
+
+.side-info {
+  flex: none;
+  max-height: 45%;
+  overflow-y: auto;
+  padding: 16px 20px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.side-kv {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 10px 12px;
+  margin: 0;
+  font-size: 14px;
+}
+
+.side-kv dt {
+  color: var(--muted);
+}
+
+.side-kv dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.ctr-row {
+  margin-bottom: 8px;
+}
+
+.ctr-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.edit-link {
+  margin-left: 8px;
+}
+
+.ctr-row .edit-link {
+  margin-left: auto;
+}
+
+.side-comments {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 4px 20px 16px;
+}
+
+.side-comments > .sub {
+  flex: none;
+  margin: 10px 0 10px;
+}
+
+.side-comments > :deep(.case-comments) {
+  flex: 1;
+  min-height: 0;
+}
+
+.more-btn {
+  padding: 8px 12px;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.accept-head {
+  margin-bottom: 4px;
+}
+
+.accept-head .sub {
+  margin-top: 0;
+}
+
+@media (max-width: 1000px) {
+  .drawer {
+    overflow-y: auto;
+  }
+
+  .body {
+    flex-direction: column;
+    flex: none;
+  }
+
+  .body-main {
+    overflow: visible;
+  }
+
+  .side {
+    flex: none;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .side-comments {
+    height: 480px;
+  }
 }
 
 .head {

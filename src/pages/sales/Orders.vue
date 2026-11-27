@@ -3,23 +3,25 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import { AgGridVue } from 'ag-grid-vue3'
-import { themeQuartz, type ColDef, type GridApi, type GridReadyEvent, type RowClickedEvent } from 'ag-grid-community'
+import { themeQuartz, type ColDef, type GridApi, type GridReadyEvent, type RowClickedEvent, type ICellRendererParams } from 'ag-grid-community'
 import { Setting } from '@element-plus/icons-vue'
 import { deals, isOrderClosed, isGuarantee, guaranteeReasonText, orderTaxTotal, overduePay, type Order } from '../../mock/data'
 import { useAppStore } from '../../stores/app'
 import { themes } from '../../theme'
 import { money, pct, localToday } from '../../utils/format'
-import { supplyProgress, engProgress, canAccept, billingProgress, pctText } from '../../utils/execProgress'
+import { supplyProgress, canAccept, billingProgress, execStages } from '../../utils/execProgress'
 import SoDrawer from '../../components/SoDrawer.vue'
 import BillingRequestDialog from '../../components/BillingRequestDialog.vue'
 import CollectNoticeDialog from '../../components/CollectNoticeDialog.vue'
 import AcceptDialog from '../../components/AcceptDialog.vue'
 import { useJump } from '../../composables/useJump'
+import { useGridAutoSize } from '../../composables/useGridAutoSize'
 import { CheckFilter, pickFilter, moneyBucket, MONEY_BUCKETS, marginBucket, MARGIN_BUCKETS, pctBucket, PCT_BUCKETS } from '../../utils/checkFilter'
 
 /*
  * 訂單列表（2026-11-17 規劃_訂單執行進度.md）：AG Grid，欄位可自訂、可存個人視圖。
- * 執行進度＝接單、採購（到客戶％，照未稅售價加權）、工程％、驗收；財務拆成待開票筆數、待收款筆數。
+ * 執行進度＝和 SO 抽屜同一套階段（接單、下單、進貨、入庫、出貨、到貨），滑過看明細；財務拆成待開票筆數、待收款筆數。
+ * 欄位可各自固定在左、右或不固定（存在個人視圖）；最下面一列是篩選後的合計。
  * 篩選都在欄位標題（勾選式）；每列的動作按鈕給業務：開票（通知會計）、收款（通知會計催收）、驗收。
  */
 const store = useAppStore()
@@ -96,31 +98,30 @@ const filtered = ref(false)
 function onFilterChanged() {
   shown.value = api.value?.getDisplayedRowCount() ?? 0
   filtered.value = !!api.value?.isAnyFilterPresent() || !!quick.value
+  computeTotals()
 }
 function resetFilters() {
   quick.value = ''
   api.value?.setFilterModel(null)
   api.value?.resetColumnState()
+  api.value?.moveColumns(columnDefs.value.map(idOf), 0)
   activeView.value = ''
   syncColVisible()
+  fitColumns()
 }
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!)
-const mmdd = (d?: string) => (d ? d.slice(5).replace('-', '/') : '')
 const dash = '<span class="muted">—</span>'
 
-/* 執行進度：接單、採購（到客戶％）、工程％（沒有工程不顯示）、驗收 */
+/* 執行進度：和 SO 抽屜同一套階段（接單、下單、進貨、入庫、出貨、到貨），統一色調、只看百分比；滑過看明細 */
 function execRenderer(p: { data?: Order }) {
   const o = p.data
   if (!o) return ''
   if (o.voidedAt) return '<span class="tag slate">已作廢</span>'
   if (isGuarantee(o)) return `<span class="tag amber">保證單 · ${esc(guaranteeReasonText(o))}</span>`
-  const s = supplyProgress(o)
-  const e = engProgress(o)
-  const step = (label: string, v: number | null) => (v === null ? '' : `<span class="cp${v >= 1 ? ' done' : v > 0 ? ' part' : ''}">${label} ${pctText(v)}</span>`)
-  const acc = o.acceptedAt ? `<span class="cp done">驗收 ${mmdd(o.acceptedAt)}</span>` : canAccept(o).ok ? '<span class="cp ready">可驗收</span>' : '<span class="cp">驗收</span>'
+  const segs = execStages(o).map((x) => `<span class="stg-s" title="${esc(x.detail.join('\n'))}">${esc(x.label)}</span>`).join('')
   const tail = isOrderClosed(o) ? '<span class="cp-end">✓ 結案</span>' : o.changeQuoteId ? '<span class="cp-end amber">合約變更中</span>' : ''
-  return `<div class="cps"><span class="cp done">接單</span>${step('採購', s.delivered)}${step('工程', e?.pct ?? null)}${acc}${tail}</div>`
+  return `<div class="stg">${segs}${tail}</div>`
 }
 /* 待開票筆數：還沒開票的期數；已通知會計的另外標 */
 function invRenderer(p: { data?: Order }) {
@@ -143,7 +144,12 @@ function colRenderer(p: { data?: Order }) {
 /* 金額看含稅或未稅（個人偏好，SO 抽屜跟著同一個設定） */
 const taxOn = computed(() => store.soTaxView === '含稅')
 const amtOf = (o: Order) => (taxOn.value ? orderTaxTotal(o) : o.amount)
-watch(taxOn, () => api.value?.refreshCells({ force: true }))
+watch(taxOn, () => {
+  computeTotals()
+  api.value?.refreshHeader()
+  api.value?.refreshCells({ force: true })
+  fitUnlessView(['amount', 'invProgress', 'payProgress'])
+})
 /* 開票進度、收款進度 */
 const progRenderer = (kind: 'inv' | 'pay') => (p: { data?: Order }) => {
   const o = p.data
@@ -178,24 +184,59 @@ const allColumnDefs = (): ColDef<Order>[] => [
   { colId: 'soCombo', headerName: '訂單／商機編號', width: 172, pinned: 'left', hide: true, ...pickFilter<Order>((o) => o.soNo), valueGetter: (p) => p.data?.soNo, cellClass: 'num', getQuickFilterText: (p) => `${p.data?.soNo ?? ''} ${p.data?.dealNo ?? ''}`, cellRenderer: (p: { data?: Order }) => (p.data ? `${p.data.soNo}<div class="sub">${dealLink(p.data)}</div>` : '') },
   { field: 'soNo', headerName: '訂單編號', width: 160, pinned: 'left', cellClass: 'num', ...pickFilter<Order>((o) => o.soNo) },
   { field: 'dealNo', headerName: '商機編號', width: 160, hide: true, cellClass: 'num', ...pickFilter<Order>((o) => o.dealNo), cellRenderer: (p: { data?: Order }) => (p.data ? dealLink(p.data) : '') },
-  { colId: 'custCombo', headerName: '客戶／需求摘要', flex: 1, minWidth: 280, hide: true, ...pickFilter<Order>((o) => o.customer), valueGetter: (p) => p.data?.customer, getQuickFilterText: (p) => `${p.data?.customer ?? ''} ${p.data?.product ?? ''}`, cellRenderer: (p: { data?: Order }) => (p.data ? `${custHtml(p.data)}<div class="sub ellipsis" title="${esc(p.data.product)}">${esc(p.data.product)}</div>` : '') },
-  { field: 'customer', headerName: '客戶', flex: 1, minWidth: 120, ...pickFilter<Order>((o) => o.customer), cellRenderer: (p: { data?: Order }) => (p.data ? custHtml(p.data) : '') },
+  { colId: 'custCombo', headerName: '客戶／需求摘要', width: 280, hide: true, ...pickFilter<Order>((o) => o.customer), valueGetter: (p) => p.data?.customer, getQuickFilterText: (p) => `${p.data?.customer ?? ''} ${p.data?.product ?? ''}`, cellRenderer: (p: { data?: Order }) => (p.data ? `${custHtml(p.data)}<div class="sub ellipsis" title="${esc(p.data.product)}">${esc(p.data.product)}</div>` : '') },
+  { field: 'customer', headerName: '客戶', width: 140, ...pickFilter<Order>((o) => o.customer), cellRenderer: (p: { data?: Order }) => (p.data ? custHtml(p.data) : '') },
   { field: 'product', headerName: '需求摘要', width: 260, hide: true, tooltipField: 'product', ...pickFilter<Order>((o) => o.product) },
   { field: 'owner', headerName: '負責業務', width: 96, ...pickFilter<Order>((o) => o.owner) },
-  { field: 'amount', headerName: `訂單金額（${store.soTaxView}）`, width: 136, cellClass: 'num ag-right-aligned-cell', ...pickFilter<Order>((o) => (isGuarantee(o) ? '保證單' : !store.canSeeOrderMoney(o) ? null : moneyBucket(amtOf(o))), [...MONEY_BUCKETS, '保證單']), valueGetter: (p) => (p.data ? amtOf(p.data) : 0), cellRenderer: moneyCell(amtOf) },
+  { field: 'amount', headerName: '訂單金額', headerValueGetter: () => `訂單金額（${store.soTaxView}）`, width: 136, cellClass: 'num ag-right-aligned-cell', ...pickFilter<Order>((o) => (isGuarantee(o) ? '保證單' : !store.canSeeOrderMoney(o) ? null : moneyBucket(amtOf(o))), [...MONEY_BUCKETS, '保證單']), valueGetter: (p) => (p.data ? amtOf(p.data) : 0), cellRenderer: moneyCell(amtOf) },
   { colId: 'marginAmt', headerName: salesOnly.value ? '業務毛利金額' : '毛利金額', width: 132, hide: true, cellClass: 'num ag-right-aligned-cell', ...pickFilter<Order>((o) => (isGuarantee(o) ? '保證單' : !store.canSeeOrderMoney(o) ? null : o.amount - o.cost < 0 ? '虧損' : o.amount - o.cost < 100_000 ? '10 萬以下' : o.amount - o.cost < 300_000 ? '10–30 萬' : '30 萬以上'), ['虧損', '10 萬以下', '10–30 萬', '30 萬以上', '保證單']), valueGetter: (p) => (p.data ? p.data.amount - p.data.cost : 0), cellRenderer: moneyCell((o) => o.amount - o.cost), tooltipValueGetter: (p) => (p.data ? marginTip(p.data) : '') },
   { colId: 'margin', headerName: salesOnly.value ? '業務毛利率' : '毛利率', width: 96, ...pickFilter<Order>((o) => (store.canSeeOrderMoney(o) ? marginBucket(marginOf(o)) : null), MARGIN_BUCKETS), valueGetter: (p) => (p.data ? marginOf(p.data) : 0), valueFormatter: (p) => pct(p.value), cellClass: 'num ag-right-aligned-cell', tooltipValueGetter: (p) => (p.data ? marginTip(p.data) : '') },
-  { colId: 'exec', headerName: '執行進度', width: 280, sortable: false, cellRenderer: execRenderer, cellClass: 'cp-col', filter: CheckFilter, filterParams: { options: EXEC_OPTS, match: matchExec } },
+  { colId: 'exec', headerName: '執行進度', width: 430, sortable: false, cellRenderer: execRenderer, cellClass: 'cp-col', filter: CheckFilter, filterParams: { options: EXEC_OPTS, match: matchExec } },
   { colId: 'toInvoice', headerName: '待開票筆數', width: 108, cellClass: 'ag-right-aligned-cell', valueGetter: (p) => (p.data && !inactive(p.data) ? billingProgress(p.data).toInvoice : -1), cellRenderer: invRenderer, filter: CheckFilter, filterParams: { options: INV_OPTS, match: matchInv } },
-  { colId: 'invProgress', headerName: `開票進度（${store.soTaxView}）`, width: 210, hide: true, ...pickFilter<Order>((o) => (inactive(o) || !store.canSeeOrderMoney(o) ? null : pctBucket(billingProgress(o, taxOn.value).invoicedPct)), PCT_BUCKETS), valueGetter: (p) => (p.data && !inactive(p.data) ? billingProgress(p.data, taxOn.value).invoicedPct : -1), cellRenderer: progRenderer('inv') },
+  { colId: 'invProgress', headerName: '開票進度', headerValueGetter: () => `開票進度（${store.soTaxView}）`, width: 210, hide: true, ...pickFilter<Order>((o) => (inactive(o) || !store.canSeeOrderMoney(o) ? null : pctBucket(billingProgress(o, taxOn.value).invoicedPct)), PCT_BUCKETS), valueGetter: (p) => (p.data && !inactive(p.data) ? billingProgress(p.data, taxOn.value).invoicedPct : -1), cellRenderer: progRenderer('inv') },
   { colId: 'toCollect', headerName: '待收款筆數', width: 108, cellClass: 'ag-right-aligned-cell', valueGetter: (p) => (p.data && !inactive(p.data) ? billingProgress(p.data).toCollect : -1), cellRenderer: colRenderer, filter: CheckFilter, filterParams: { options: COL_OPTS, match: matchCol } },
-  { colId: 'payProgress', headerName: `收款進度（${store.soTaxView}）`, width: 210, hide: true, ...pickFilter<Order>((o) => (inactive(o) || !store.canSeeOrderMoney(o) ? null : pctBucket(billingProgress(o, taxOn.value).paidPct)), PCT_BUCKETS), valueGetter: (p) => (p.data && !inactive(p.data) ? billingProgress(p.data, taxOn.value).paidPct : -1), cellRenderer: progRenderer('pay') },
-  { colId: 'actions', headerName: '動作', width: 176, filter: false, sortable: false, cellRenderer: actRenderer },
+  { colId: 'payProgress', headerName: '收款進度', headerValueGetter: () => `收款進度（${store.soTaxView}）`, width: 210, hide: true, ...pickFilter<Order>((o) => (inactive(o) || !store.canSeeOrderMoney(o) ? null : pctBucket(billingProgress(o, taxOn.value).paidPct)), PCT_BUCKETS), valueGetter: (p) => (p.data && !inactive(p.data) ? billingProgress(p.data, taxOn.value).paidPct : -1), cellRenderer: progRenderer('pay') },
+  { colId: 'actions', headerName: '動作', width: 176, pinned: 'right', filter: false, sortable: false, cellRenderer: actRenderer },
 ]
 /* 金額類欄位：工程角色直接不給（欄位設定也看不到），切換示範身分時重建 */
 const MONEY_COLS = new Set(['amount', 'marginAmt', 'margin', 'toInvoice', 'invProgress', 'toCollect', 'payProgress', 'actions'])
 const idOf = (c: ColDef<Order>) => (c.colId ?? c.field) as string
-const columnDefs = computed(() => allColumnDefs().filter((c) => !(engView.value && MONEY_COLS.has(idOf(c)))))
+/* 合計列（固定在最下面）：每一欄改用合計的內容，其餘照原本的顯示 */
+const totals = ref<Record<string, string>>({})
+const withTotal = (c: ColDef<Order>): ColDef<Order> => {
+  const id = idOf(c)
+  const orig = c.cellRenderer as ((p: ICellRendererParams<Order>) => string) | undefined
+  return {
+    ...c,
+    cellRenderer: (p: ICellRendererParams<Order>) => (p.node.rowPinned ? (totals.value[id] ?? '') : orig ? orig(p) : esc(String(p.valueFormatted ?? p.value ?? ''))),
+  }
+}
+const columnDefs = computed(() => allColumnDefs().filter((c) => !(engView.value && MONEY_COLS.has(idOf(c)))).map(withTotal))
+const TOTAL_ROW = { id: '__total', soNo: '', dealNo: '', customer: '', product: '', owner: '', amount: 0, cost: 0, milestones: [], lines: [], log: [] } as unknown as Order
+const pinnedBottom = [TOTAL_ROW]
+function computeTotals() {
+  const a = api.value
+  if (!a) return
+  let n = 0
+  let amount = 0
+  let margin = 0
+  let toInv = 0
+  let toCol = 0
+  a.forEachNodeAfterFilter((node) => {
+    const o = node.data
+    if (!o) return
+    n++
+    if (inactive(o) || !store.canSeeOrderMoney(o)) return
+    amount += amtOf(o)
+    margin += o.amount - o.cost
+    const b = billingProgress(o)
+    toInv += b.toInvoice
+    toCol += b.toCollect
+  })
+  const label = `<b>合計</b><span class="muted">　${n} 筆</span>`
+  totals.value = { soNo: label, soCombo: label, amount: `<b class="amt">${money(amount)}</b>`, marginAmt: `<b class="amt">${money(margin)}</b>`, toInvoice: `<b class="cnt">${toInv}</b>`, toCollect: `<b class="cnt">${toCol}</b>` }
+  a.refreshCells({ rowNodes: [a.getPinnedBottomRow(0)!].filter(Boolean), force: true })
+}
 /* 欄位設定：組合欄底下列子欄；其他照順序 */
 const COMBOS: { id: string; children: string[] }[] = [
   { id: 'soCombo', children: ['soNo', 'dealNo'] },
@@ -213,6 +254,9 @@ const colTree = computed(() => {
 const defaultColDef: ColDef = { sortable: true, filter: false, resizable: true }
 const quick = ref('')
 const api = shallowRef<GridApi<Order> | null>(null)
+/* 欄寬依內容與表頭自動調整（較寬時表格下方出現捲軸）；套用個人視圖時保留視圖存的寬度 */
+const activeView = ref<string>('')
+const { fit: fitColumns, fitUnlessView, onFirstData } = useGridAutoSize(api, activeView)
 function onReady(e: GridReadyEvent<Order>) {
   api.value = e.api
   const saved = views.value.find((v) => v.isDefault)
@@ -235,14 +279,31 @@ function onReady(e: GridReadyEvent<Order>) {
 }
 watch(() => store.currentUserId, () => api.value?.refreshCells({ force: true }))
 
-/* 欄位顯示設定：勾組合欄就關掉子欄，勾子欄就關掉組合欄 */
+/* 欄位顯示設定：勾組合欄就關掉子欄，勾子欄就關掉組合欄；每欄可固定在左、右或不固定 */
+type Pin = 'left' | 'right' | null
 const colVisible = ref<Record<string, boolean>>({})
+const colPinned = ref<Record<string, Pin>>({})
 function syncColVisible() {
   const state = api.value?.getColumnState() ?? []
   const next: Record<string, boolean> = {}
-  state.forEach((s) => (next[s.colId] = !s.hide))
+  const pins: Record<string, Pin> = {}
+  state.forEach((s) => {
+    next[s.colId] = !s.hide
+    pins[s.colId] = s.pinned === 'left' || s.pinned === 'right' ? s.pinned : null
+  })
   colVisible.value = next
+  colPinned.value = pins
 }
+function setPin(colId: string, side: Pin) {
+  if (!api.value) return
+  api.value.setColumnsPinned([colId], side)
+  syncColVisible()
+}
+const PIN_OPTS: { v: Pin; label: string }[] = [
+  { v: 'left', label: '左' },
+  { v: null, label: '—' },
+  { v: 'right', label: '右' },
+]
 function toggleCol(colId: string, visible: boolean) {
   if (!api.value) return
   const combo = COMBOS.find((g) => g.id === colId)
@@ -251,6 +312,7 @@ function toggleCol(colId: string, visible: boolean) {
   if (visible && combo) api.value.setColumnsVisible(combo.children, false)
   if (visible && parent) api.value.setColumnsVisible([parent.id], false)
   syncColVisible()
+  if (visible) fitColumns([colId])
 }
 
 /* 個人視圖（比照 Pipeline）：存在瀏覽器，正式版存 core.user_view（jsonb） */
@@ -276,7 +338,6 @@ const readViews = (): SavedView[] => {
   }
 }
 const views = ref<SavedView[]>(readViews())
-const activeView = ref<string>('')
 const writeViews = (): boolean => {
   try {
     localStorage.setItem(VIEW_KEY, JSON.stringify(views.value))
@@ -337,6 +398,7 @@ function onRowClicked(e: RowClickedEvent<Order>) {
     goDealNo(dl.dataset.deal)
     return
   }
+  if (e.node.rowPinned) return
   const act = target?.closest?.('button[data-act]') as HTMLButtonElement | null
   if (act && e.data) {
     if (act.disabled) return
@@ -385,14 +447,25 @@ function close() {
       <el-button @click="saveView">另存視圖</el-button>
       <el-button v-if="activeView" text @click="setDefaultView(activeView)">設為預設</el-button>
       <el-button text @click="resetFilters">重設</el-button>
-      <el-popover trigger="click" width="240" placement="bottom-end" @show="syncColVisible">
+      <el-popover trigger="click" width="300" placement="bottom-end" @show="syncColVisible">
         <template #reference>
           <el-button :icon="Setting">欄位</el-button>
         </template>
         <div class="col-list">
+          <div class="col-head"><span>欄位</span><span class="pin-head">固定</span></div>
           <template v-for="c in colTree" :key="c.id">
-            <el-checkbox :model-value="!!colVisible[c.id]" @update:model-value="(v: boolean | string | number) => toggleCol(c.id, !!v)">{{ c.label }}</el-checkbox>
-            <el-checkbox v-for="x in c.children" :key="x.id" class="child" :model-value="!!colVisible[x.id]" @update:model-value="(v: boolean | string | number) => toggleCol(x.id, !!v)">{{ x.label }}</el-checkbox>
+            <div class="col-row">
+              <el-checkbox :model-value="!!colVisible[c.id]" @update:model-value="(v: boolean | string | number) => toggleCol(c.id, !!v)">{{ c.label }}</el-checkbox>
+              <span class="pins">
+                <button v-for="x in PIN_OPTS" :key="String(x.v)" type="button" :class="{ on: (colPinned[c.id] ?? null) === x.v }" :aria-label="`${c.label} 固定${x.label === '—' ? '：不固定' : `在${x.label}`}`" @click="setPin(c.id, x.v)">{{ x.label }}</button>
+              </span>
+            </div>
+            <div v-for="x in c.children" :key="x.id" class="col-row child">
+              <el-checkbox :model-value="!!colVisible[x.id]" @update:model-value="(v: boolean | string | number) => toggleCol(x.id, !!v)">{{ x.label }}</el-checkbox>
+              <span class="pins">
+                <button v-for="y in PIN_OPTS" :key="String(y.v)" type="button" :class="{ on: (colPinned[x.id] ?? null) === y.v }" :aria-label="`${x.label} 固定${y.label === '—' ? '：不固定' : `在${y.label}`}`" @click="setPin(x.id, y.v)">{{ y.label }}</button>
+              </span>
+            </div>
           </template>
         </div>
       </el-popover>
@@ -405,6 +478,9 @@ function close() {
         :column-defs="columnDefs"
         :default-col-def="defaultColDef"
         :quick-filter-text="quick"
+        :pinned-bottom-row-data="pinnedBottom"
+        :maintain-column-order="true"
+        :suppress-column-virtualisation="true"
         :animate-rows="true"
         row-selection="single"
         :suppress-cell-focus="true"
@@ -412,6 +488,7 @@ function close() {
         :overlay-no-rows-template="!filtered ? '<span class=\'muted\'>目前沒有訂單。商機完成上單核准後，訂單會出現在這裡。</span>' : '<span class=\'muted\'>沒有符合此篩選條件的訂單。</span>'"
         style="height: 100%"
         @grid-ready="onReady"
+        @first-data-rendered="onFirstData"
         @filter-changed="onFilterChanged"
         @row-data-updated="onFilterChanged"
         @row-clicked="onRowClicked"
@@ -556,8 +633,94 @@ function close() {
   flex-direction: column;
 }
 
-.col-list .child {
-  margin-left: 22px;
+.col-head {
+  display: flex;
+  justify-content: space-between;
+  padding-bottom: 4px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pin-head {
+  width: 96px;
+  text-align: center;
+}
+
+.col-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.col-row.child {
+  padding-left: 22px;
+}
+
+.pins {
+  display: inline-flex;
+  flex: none;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  overflow: hidden;
+}
+
+.pins button {
+  width: 32px;
+  height: 22px;
+  border: 0;
+  border-left: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pins button:first-child {
+  border-left: 0;
+}
+
+.pins button.on {
+  background: var(--teal);
+  color: #fff;
+  font-weight: 600;
+}
+
+/* 執行進度：和 SO 抽屜同一套箭頭段落，統一色調 */
+.grid :deep(.stg) {
+  display: flex;
+  align-items: center;
+}
+
+.grid :deep(.stg-s) {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  margin-left: -3px;
+  padding: 0 12px 0 14px;
+  font-size: 12px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  background: var(--teal-soft);
+  color: var(--teal-ink, var(--teal));
+  clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 50%, calc(100% - 7px) 100%, 0 100%, 7px 50%);
+}
+
+.grid :deep(.stg-s:first-child) {
+  margin-left: 0;
+  padding-left: 10px;
+  clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 50%, calc(100% - 7px) 100%, 0 100%);
+}
+
+.grid :deep(.stg .cp-end) {
+  margin-left: 8px;
+}
+
+.grid :deep(.ag-floating-bottom .ag-row) {
+  background: var(--surface-2);
 }
 
 /* 表格填滿到頁面底部；視窗太矮時改回整頁捲動，表格固定高度 */

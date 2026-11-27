@@ -9,6 +9,9 @@ import ReceiveDialog from '../../components/ReceiveDialog.vue'
 import UploadDialog from '../../components/UploadDialog.vue'
 import PoDrawer from '../../components/PoDrawer.vue'
 import { useJump } from '../../composables/useJump'
+import ListGrid from '../../components/ListGrid.vue'
+import type { ListCol } from '../../utils/listGrid'
+import { esc } from '../../utils/html'
 
 const route = useRoute()
 const router = useRouter()
@@ -75,6 +78,21 @@ const filtered = computed(() =>
 const countOf = (f: typeof filter.value) => (f === 'all' ? visible.value.length : visible.value.filter((p) => (f === 'pending' ? p.status === '待核准' : f === 'ordered' ? p.status === '已下單' : f === 'pre' ? !!p.preOrder : p.status === '已到貨')).length)
 
 const statusTag: Record<string, string> = { 待核准: 'amber', 已下單: 'teal', 已到貨: 'olive' }
+
+/* 列表欄位（共用 ListGrid：每欄勾選篩選、欄寬依內容、欄位顯示與固定） */
+const columns: ListCol<PurchaseOrder>[] = [
+  { field: 'poNo', headerName: 'PO 編號', pinned: 'left', cellRenderer: (p: { data?: PurchaseOrder }) => (p.data ? `<span class="num">${esc(p.data.poNo)}</span>${p.data.preOrder ? ' <span class="tag amber">預下單</span>' : ''}` : '') },
+  { field: 'vendor', headerName: '供應商' },
+  { field: 'soNo', headerName: '對應 SO', cellRenderer: (p: { data?: PurchaseOrder }) => (!p.data ? '' : canRef(p.data.soNo) ? `<a class="link num" data-act="so">${esc(p.data.soNo)}</a>` : `<span class="num">${esc(p.data.soNo)}</span>`) },
+  { field: 'customer', headerName: '客戶' },
+  { field: 'amount', headerName: '金額', type: 'rightAligned', filterBy: (r) => (isSales.value ? null : r.amount < 100_000 ? '10 萬以下' : r.amount < 500_000 ? '10–50 萬' : '50 萬以上'), cellRenderer: (p: { data?: PurchaseOrder }) => (!p.data ? '' : isSales.value ? '—' : `<span class="amt">${money(p.data.amount)}</span>`) },
+  { field: 'terms', headerName: '付款條件', filterBy: (r) => (isSales.value ? null : r.terms), cellRenderer: (p: { data?: PurchaseOrder }) => (!p.data ? '' : isSales.value ? '—' : `${esc(p.data.terms)}${p.data.prepaid ? `<div class="sub">已預付 ${money(p.data.prepaid)}</div>` : ''}`) },
+  { field: 'expectedAt', headerName: '預計交期', filterBy: (r) => (r.expectedAt ? r.expectedAt.slice(0, 7) : null), cellRenderer: (p: { data?: PurchaseOrder }) => `<span class="num">${esc(p.data?.expectedAt ?? '—')}</span>` },
+  { field: 'status', headerName: '狀態', cellRenderer: (p: { data?: PurchaseOrder }) => (p.data ? `<span class="tag ${statusTag[p.data.status] ?? ''}">${esc(p.data.status)}</span>` : '') },
+]
+function onAction(act: string, row: PurchaseOrder) {
+  if (act === 'so') goRef(row.soNo)
+}
 </script>
 
 <template>
@@ -95,27 +113,7 @@ const statusTag: Record<string, string> = { 待核准: 'amber', 已下單: 'teal
       <button type="button" class="chip" :class="{ on: filter === 'pre' }" @click="filter = 'pre'">預下單<span class="count">{{ countOf('pre') }}</span></button>
       <button type="button" class="chip" :class="{ on: filter === 'received' }" @click="filter = 'received'">已到貨<span class="count">{{ countOf('received') }}</span></button>
     </div>
-    <section class="panel">
-      <table class="plain-table">
-        <thead>
-          <tr><th>PO 編號</th><th>供應商</th><th>對應 SO</th><th>客戶</th><th class="num">金額</th><th>付款條件</th><th>預計交期</th><th>狀態</th></tr>
-        </thead>
-        <tbody>
-          <template v-for="p in filtered" :key="p.id">
-            <tr class="row" :class="{ open: detail?.id === p.id }" @click="detail = p">
-              <td class="id">{{ p.poNo }}<span v-if="p.preOrder" class="tag amber">預下單</span></td>
-              <td>{{ p.vendor }}</td>
-              <td class="id"><a v-if="canRef(p.soNo)" class="link" @click.stop="goRef(p.soNo)">{{ p.soNo }}</a><template v-else>{{ p.soNo }}</template></td>
-              <td>{{ p.customer }}</td>
-              <td class="num">{{ isSales ? '—' : money(p.amount) }}</td>
-              <td>{{ isSales ? '—' : p.terms }}<div v-if="p.prepaid && !isSales" class="muted small">已預付 {{ money(p.prepaid) }}</div></td>
-              <td class="id">{{ p.expectedAt ?? '—' }}</td>
-              <td><span class="tag" :class="statusTag[p.status]">{{ p.status }}</span></td>
-            </tr>
-          </template>
-        </tbody>
-      </table>
-    </section>
+    <ListGrid :rows="filtered" :columns="columns" storage-key="po-list" empty-text="沒有符合的採購單。" @row-click="(p: PurchaseOrder) => (detail = p)" @action="onAction" />
     <PoDrawer :po="detail" :is-sales="isSales" :can-operate="canOperate" @close="detail = null" @sign="(p: PurchaseOrder) => (signing = p)" @receive="receive" />
     <PoCreateDialog v-model="creating" :so-no="presetSo" @created="onCreated" />
     <ReceiveDialog :po="receiving" @close="receiving = null" />

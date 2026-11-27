@@ -707,8 +707,6 @@ export interface Order {
   voidReason?: string
   /** 改由其他商機承接時，承接的商機 */
   succeededByDealId?: string
-  /** 合約結束日（可能從驗收完成起算）；過了就不能再合約變更 */
-  contractEndAt?: string
 }
 
 /* 1112 會議：回簽後還要議價（廠商或客戶）、預下單、客戶還沒正式簽 PO，都進保證單（毛利還不確定，不算業績） */
@@ -891,7 +889,6 @@ export const orders: Order[] = reactive([
   {
     id: 'o3', soNo: 'SO-2026-0712-004', dealId: 'd10', dealNo: 'D-2026-0620-002', customer: '國昌建設', product: 'FortiGate 100F x2 + UTP 3 年',
     owner: '陳冠宇', amount: 1_080_000, cost: 912_000, actualCost: 960_000, quoteId: 'q10-1',
-    contractEndAt: '2029-09-05',
     milestones: [{ label: '到貨後 50%', amount: 540_000, status: '已開票', planInvoiceAt: '2026-08-20', planPayAt: '2026-09-20', requestedAt: '2026-08-20', invoiceNo: 'AB-10234567', invoicedAt: '2026-08-22' }, { label: '驗收後 50%', amount: 540_000, status: '待請款', planInvoiceAt: '2026-09-30', planPayAt: '2026-10-30' }],
     log: [
       { at: '2026-09-25T15:00:00+08:00', by: '蔡宗翰', track: '財務', text: '第 1 期「到貨後 50%」收款 540,000' },
@@ -908,7 +905,6 @@ export const orders: Order[] = reactive([
   {
     id: 'o4', soNo: 'SO-2026-0515-001', dealId: 'd11', dealNo: 'D-2026-0410-004', customer: '立德大學', product: 'Sophos Central 教育授權 800 端點',
     owner: '林雅婷', amount: 480_000, cost: 420_000, actualCost: 420_000, quoteId: 'q11-1', engClosedAt: '2026-06-02', acceptedAt: '2026-06-02', acceptFile: '立德-驗收單.pdf', acceptedBy: '林雅婷',
-    contractEndAt: '2027-05-26',
     milestones: [{ label: '一次請款', amount: 480_000, status: '已收款', planInvoiceAt: '2026-05-20', planPayAt: '2026-06-30', requestedAt: '2026-05-20', invoiceNo: 'AB-09876543', invoicedAt: '2026-05-22', paidAt: '2026-06-30' }],
     log: [
       { at: '2026-06-30T14:00:00+08:00', by: '蔡宗翰', track: '財務', text: '第 1 期「一次請款」收款 480,000，訂單結案' },
@@ -925,7 +921,6 @@ export const orders: Order[] = reactive([
   {
     id: 'o9', soNo: 'SO-2025-1201-005', dealId: 'd15', dealNo: 'D-2025-1105-002', customer: '北辰物流', product: 'CrowdStrike Falcon Insight 150 端點 1 年',
     owner: '陳冠宇', amount: 330_000, cost: 285_000, actualCost: 285_000, quoteId: 'q15-1', engClosedAt: '2025-12-15', acceptedAt: '2025-12-15', acceptFile: '北辰-驗收單.pdf', acceptedBy: '陳冠宇',
-    contractEndAt: '2026-12-15',
     milestones: [{ label: '一次請款', amount: 330_000, status: '已收款', planInvoiceAt: '2025-12-16', planPayAt: '2026-01-15', requestedAt: '2025-12-16', invoiceNo: 'AB-10234567', invoicedAt: '2025-12-17', paidAt: '2026-01-14' }],
     log: [
       { at: '2026-01-14T14:00:00+08:00', by: '蔡宗翰', track: '財務', text: '第 1 期「一次請款」收款 330,000，訂單結案' },

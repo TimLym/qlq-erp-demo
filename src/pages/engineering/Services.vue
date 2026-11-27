@@ -7,13 +7,15 @@ import DeviceRegisterDialog from '../../components/DeviceRegisterDialog.vue'
 import { useAppStore } from '../../stores/app'
 import { useJump } from '../../composables/useJump'
 import EngSupportCard from '../../components/EngSupportCard.vue'
-import { ArrowDown, ArrowRight } from '@element-plus/icons-vue'
+import ListGrid from '../../components/ListGrid.vue'
+import type { ListCol } from '../../utils/listGrid'
+import { esc } from '../../utils/html'
 import { deployTickets } from '../../utils/execProgress'
 import { localToday } from '../../utils/format'
 
 /*
  * 工程服務：工程主管、工程師的工作頁（執行長檢視）。
- * 以「案件」為單位：商機階段或已成立 SO 都是同一個案件，底下是它的服務單。
+ * 一列一張服務單（案件的待登錄設備也各一列）；「案件」欄是商機階段或已成立 SO 的同一個案件，點列開案件抽屜。
  * 待登錄設備、待結案是案件的狀態；派工、回報、登錄、結案都在案件抽屜裡做。
  * 服務單存在商機上、起算與結案存在 SO 上（同一份資料），商機與 SO 抽屜裡做的也會同步。
  */
@@ -47,43 +49,37 @@ const cases = computed<Case[]>(() =>
 )
 const VIEWS = ['待派工', '待接受', '進行中', '待登錄', '待結案', '已結案', '全部'] as const
 type View = (typeof VIEWS)[number]
-const match = (c: Case, v: View) =>
+/* 表格的列：服務單一列，待登錄設備一列；頁簽篩的是列（待派工、待接受、進行中看服務單狀態，待登錄看設備，待結案、已結案看案件） */
+type Line = { key: string; c: Case; t?: EngRequest; x?: Device }
+const lines = computed<Line[]>(() => cases.value.flatMap((c) => [...c.tickets.map((t) => ({ key: t.id, c, t })), ...c.pendingReg.map((x) => ({ key: `dev-${x.id}`, c, x }))]))
+const lineMatch = (l: Line, v: View) =>
   v === '全部'
     ? true
     : v === '待登錄'
-      ? c.pendingReg.length > 0
+      ? !!l.x
       : v === '待結案'
-        ? c.toClose
+        ? !!l.t && l.c.toClose
         : v === '已結案'
-          ? c.closed
-          : c.tickets.some((t) => t.status === (v === '進行中' ? '已派工' : v))
-const count = (v: View) => cases.value.filter((c) => match(c, v)).length
+          ? !!l.t && l.c.closed
+          : !!l.t && l.t.status === (v === '進行中' ? '已派工' : v)
+const count = (v: View) => lines.value.filter((l) => lineMatch(l, v)).length
 const view = ref<View>(store.role === '工程師' ? (count('待接受') ? '待接受' : '進行中') : '待派工')
 const q = ref('')
+const activeUrgent = (l: Line) => !!l.t?.urgent && !DONE.includes(l.t.status)
+const isDone = (l: Line) => !!l.t && DONE.includes(l.t.status)
+const dueOf = (l: Line) => l.t?.dueDate ?? l.x?.deliveredAt ?? ''
 const rows = computed(() =>
-  cases.value
-    .filter((c) => match(c, view.value))
-    .filter((c) => {
+  lines.value
+    .filter((l) => lineMatch(l, view.value))
+    .filter((l) => {
       const k = q.value.trim()
-      return !k || [c.d.customer, c.d.dealNo, c.o?.soNo ?? '', ...c.tickets.map((t) => `${t.requestNo} ${t.title}`)].some((x) => x.includes(k))
+      return !k || [l.c.d.customer, l.c.d.dealNo, l.c.o?.soNo ?? '', l.t ? `${l.t.requestNo} ${l.t.title}` : (l.x?.name ?? '')].some((x) => x.includes(k))
     })
-    .sort((a, b) => Number(b.tickets.some((t) => t.urgent)) - Number(a.tickets.some((t) => t.urgent)) || nextDue(a).localeCompare(nextDue(b))),
+    .sort((a, b) => Number(activeUrgent(b)) - Number(activeUrgent(a)) || Number(isDone(a)) - Number(isDone(b)) || dueOf(a).localeCompare(dueOf(b))),
 )
-function nextDue(c: Case) {
-  return c.tickets.filter((t) => !DONE.includes(t.status)).map((t) => t.dueDate).sort()[0] ?? '9999'
-}
 const nameOf = (id: string) => store.users.find((u) => u.id === id)?.name ?? id
 const groupOf = (id?: string) => engGroups.find((g) => g.id === id)?.name
 const statusTag = (s: string) => (s === '已完成' ? 'teal' : s === '待派工' || s === '待接受' ? 'amber' : s === '已退回' ? 'red' : 'slate')
-
-/* 展開／收合：預設全部展開 */
-const collapsed = ref<Set<string>>(new Set())
-function toggle(id: string) {
-  const s = new Set(collapsed.value)
-  if (s.has(id)) s.delete(id)
-  else s.add(id)
-  collapsed.value = s
-}
 
 /* 案件抽屜 */
 const openDealId = ref<string | null>(null)
@@ -123,6 +119,37 @@ async function engClose(o: Order) {
   }
   ElMessage.success(isOrderClosed(o) ? '工程已結案，訂單結案' : '工程已結案')
 }
+
+/* 列表欄位（共用 ListGrid） */
+type P = { data?: Line }
+const whoOf = (t: EngRequest) => (t.assigneeIds.length ? t.assigneeIds.map(nameOf).join('、') : (groupOf(t.groupId) ?? '—'))
+function caseCell(c: Case) {
+  const deal = canDeal.value ? `<a class="link num" data-act="deal">${esc(c.d.dealNo)}</a>` : `<span class="num">${esc(c.d.dealNo)}</span>`
+  const so = c.o ? ` · ${canSo.value ? `<a class="link num" data-act="so">${esc(c.o.soNo)}</a>` : `<span class="num">${esc(c.o.soNo)}</span>`}` : '（商機階段）'
+  const flags = `${c.toClose ? ' <span class="tag slate mini">待結案</span>' : ''}${c.closed ? ' <span class="tag teal mini">已結案</span>' : ''}`
+  return `<div><b>${esc(c.d.customer)}</b> <span class="muted">${esc(c.d.customerDept)}</span>${flags}</div><div class="sub">${deal}${so} · ${esc(c.d.product)}</div>`
+}
+function typeCell(l: Line) {
+  if (l.t) return `<div>${esc(l.t.type)}${l.t.urgent ? ' <span class="tag red mini">急件</span>' : ''}</div><div class="sub">${esc(l.t.title)}</div>`
+  const x = l.x!
+  return `<div>${esc(x.name)}${x.qty > 1 ? ` × ${x.qty}` : ''}</div><div class="sub">送達 ${esc(x.deliveredAt)}，已 ${overdueDays(x)} 天</div>`
+}
+function statusCell(l: Line) {
+  if (l.t) return `<span class="tag ${statusTag(l.t.status)}">${esc(l.t.status)}</span>`
+  return `<span class="tag ${overdueDays(l.x!) > REG_CHASE_DAYS ? 'red' : 'amber'}">待登錄</span>`
+}
+const columns: ListCol<Line>[] = [
+  { colId: 'no', headerName: '單號', pinned: 'left', filter: false, cellRenderer: (p: P) => `<span class="num">${esc(p.data?.t?.requestNo ?? '—')}</span>` },
+  { colId: 'case', headerName: '案件', maxWidth: 360, tooltipValueGetter: (p: P) => p.data?.c.d.product, filterBy: (l) => l.c.d.customer, cellRenderer: (p: P) => (p.data ? caseCell(p.data.c) : '') },
+  { colId: 'type', headerName: '類型與標題', minWidth: 190, filterBy: (l) => (l.t ? l.t.type : '待登錄設備'), cellRenderer: (p: P) => (p.data ? typeCell(p.data) : '') },
+  { colId: 'due', headerName: '希望完成日', filterBy: (l) => (l.t ? l.t.dueDate.slice(0, 7) : null), cellRenderer: (p: P) => `<span class="num">${esc(p.data?.t?.dueDate ?? '—')}</span>` },
+  { colId: 'who', headerName: '負責', filterBy: (l) => (l.t ? whoOf(l.t) : null), cellRenderer: (p: P) => esc(p.data?.t ? whoOf(p.data.t) : '—') },
+  { colId: 'status', headerName: '狀態', filterBy: (l) => (l.t ? l.t.status : '待登錄'), cellRenderer: (p: P) => (p.data ? statusCell(p.data) : '') },
+]
+function onAction(act: string, l: Line) {
+  if (act === 'deal') goDealNo(l.c.d.dealNo)
+  else if (act === 'so' && l.c.o) goSo(l.c.o.soNo)
+}
 </script>
 
 <template>
@@ -138,45 +165,7 @@ async function engClose(o: Order) {
     <div class="chips">
       <button v-for="v in VIEWS" :key="v" type="button" class="chip" :class="{ on: view === v }" :aria-pressed="view === v" @click="view = v">{{ v }}<span class="count">{{ count(v) }}</span></button>
     </div>
-    <section class="panel cases">
-      <div v-for="c in rows" :key="c.d.id" class="case">
-        <div class="case-head" role="button" tabindex="0" @click="openDealId = c.d.id" @keydown.enter="openDealId = c.d.id">
-          <button type="button" class="chev" :aria-label="collapsed.has(c.d.id) ? '展開' : '收合'" :aria-expanded="!collapsed.has(c.d.id)" @click.stop="toggle(c.d.id)"><el-icon :size="18"><ArrowRight v-if="collapsed.has(c.d.id)" /><ArrowDown v-else /></el-icon></button>
-          <div class="who">
-            <b>{{ c.d.customer }}</b> <span class="muted">{{ c.d.customerDept }}</span>
-            <div class="muted small">
-              <a v-if="canDeal" class="link id" @click.stop="goDealNo(c.d.dealNo)">{{ c.d.dealNo }}</a><span v-else class="id">{{ c.d.dealNo }}</span>
-              <template v-if="c.o"> · <a v-if="canSo" class="link id" @click.stop="goSo(c.o.soNo)">{{ c.o.soNo }}</a><span v-else class="id">{{ c.o.soNo }}</span></template>
-              <template v-else>（商機階段）</template>
-              · {{ c.d.product }}
-            </div>
-          </div>
-          <div class="flags">
-            <span v-if="c.tickets.some((t) => t.urgent && !DONE.includes(t.status))" class="tag red mini">急件</span>
-            <span v-if="c.pendingReg.length" class="tag amber mini">待登錄 {{ c.pendingReg.length }}</span>
-            <span v-if="c.toClose" class="tag slate mini">待結案</span>
-            <span v-if="c.closed" class="tag teal mini">已結案</span>
-          </div>
-        </div>
-        <table v-if="!collapsed.has(c.d.id)" class="plain-table tickets">
-          <tbody>
-            <tr v-for="t in c.tickets" :key="t.id" class="row" @click="openDealId = c.d.id">
-              <td class="t-no id">{{ t.requestNo.slice(-3) }}</td>
-              <td>{{ t.type }}<span v-if="t.urgent" class="tag red mini">急件</span><div class="muted small">{{ t.title }}</div></td>
-              <td class="id t-due">{{ t.dueDate }}</td>
-              <td class="t-who">{{ t.assigneeIds.length ? t.assigneeIds.map(nameOf).join('、') : groupOf(t.groupId) ?? '—' }}</td>
-              <td class="t-st"><span class="tag" :class="statusTag(t.status)">{{ t.status }}</span></td>
-            </tr>
-            <tr v-for="x in c.pendingReg" :key="x.id" class="row" @click="openDealId = c.d.id">
-              <td class="t-no"></td>
-              <td><span class="tag mini" :class="overdueDays(x) > REG_CHASE_DAYS ? 'red' : 'amber'">待登錄</span> {{ x.name }}<template v-if="x.qty > 1"> × {{ x.qty }}</template><div class="muted small">送達 {{ x.deliveredAt }}，已 {{ overdueDays(x) }} 天</div></td>
-              <td colspan="3"></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <p v-if="!rows.length" class="muted empty">沒有符合的案件</p>
-    </section>
+    <ListGrid :rows="rows" :columns="columns" storage-key="eng-services" empty-text="沒有符合的服務單" class="svc-grid" @row-click="(l: Line) => (openDealId = l.c.d.id)" @action="onAction" />
 
     <el-drawer v-model="drawerOpen" size="560px" :with-header="false" destroy-on-close append-to-body>
       <div v-if="openCase" class="svc-drawer">
@@ -216,94 +205,10 @@ async function engClose(o: Order) {
 </template>
 
 <style scoped>
-.cases {
-  padding: 0;
-}
-
-.case + .case {
-  border-top: 1px solid var(--line);
-}
-
-.case-head {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 12px 16px;
-  cursor: pointer;
-}
-
-.case-head:hover {
-  background: var(--paper);
-}
-
-.case-head:focus-visible {
-  outline: 2px solid var(--teal);
-  outline-offset: -2px;
-}
-
-.chev {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 32px;
-  height: 32px;
-  margin: -4px 0 0 -6px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink);
-  cursor: pointer;
-}
-
-.chev:hover {
-  background: var(--surface-2);
-}
-
-.chev:focus-visible {
-  outline: 2px solid var(--teal);
-}
-
-.who {
-  flex: 1;
-  min-width: 0;
-}
-
-.flags {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-.tickets {
-  margin: 0 0 8px;
-}
-
-.tickets td {
-  padding-top: 6px;
-  padding-bottom: 6px;
-}
-
-.t-no {
-  width: 72px;
-  padding-left: 50px;
-  color: var(--muted);
-}
-
-.t-due {
-  width: 110px;
-}
-
-.t-who {
-  width: 160px;
-}
-
-.t-st {
-  width: 90px;
-}
-
-.empty {
-  padding: 16px;
+.svc-grid :deep(.ag-cell[col-id="case"] .sub) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .svc-drawer {

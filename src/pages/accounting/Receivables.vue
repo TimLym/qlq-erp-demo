@@ -7,6 +7,10 @@ import { useAppStore } from '../../stores/app'
 import { useJump } from '../../composables/useJump'
 import { useArActions } from '../../composables/useArActions'
 import { money, localToday } from '../../utils/format'
+import ListGrid from '../../components/ListGrid.vue'
+import { month, type ListCol } from '../../utils/listGrid'
+import { esc } from '../../utils/html'
+import { moneyBucket } from '../../utils/checkFilter'
 
 /*
  * 應收／開票：會計、財務主管的工作頁（執行長檢視）。
@@ -60,7 +64,6 @@ const rows = computed(() =>
     })
     .sort((a, b) => (view.value === '待開票' ? (a.m.requestedAt ?? '').localeCompare(b.m.requestedAt ?? '') : (a.m.planPayAt ?? '').localeCompare(b.m.planPayAt ?? ''))),
 )
-const sumTax = computed(() => rows.value.reduce((n, r) => n + r.tax, 0))
 const mmdd = (d?: string) => (d ? d.slice(5).replace('-', '/') : '—')
 const daysLate = (d?: string) => (d ? Math.max(0, Math.round((new Date(today).getTime() - new Date(d).getTime()) / 86400000)) : 0)
 
@@ -79,6 +82,66 @@ async function editPayAt(r: Row) {
   r.m.planPayAt = value.trim()
   ElMessage.success('預計收款日已更新')
 }
+
+/* 列表欄位（共用 ListGrid）；「通知開票／預計開票」欄名跟頁簽變，換頁簽時重建表格 */
+type P = { data?: Row }
+const isReq = computed(() => view.value === '待開票')
+const gridKey = computed(() => `${isReq.value ? 'req' : 'plan'}-${canEdit.value ? 'e' : 'v'}`)
+const LATE_BUCKETS = ['未逾期', '逾期 30 天內', '逾期 31–90 天', '逾期 90 天以上']
+const lateBucket = (r: Row) => {
+  if (!r.overdue) return LATE_BUCKETS[0]!
+  const d = daysLate(r.m.planPayAt)
+  return d <= 30 ? LATE_BUCKETS[1]! : d <= 90 ? LATE_BUCKETS[2]! : LATE_BUCKETS[3]!
+}
+function invoiceCell(r: Row) {
+  let s = `<span class="num">${esc(r.m.invoiceNo ?? '—')}</span>`
+  if (r.m.paidAt) s += `<div class="sub">收款 ${esc(mmdd(r.m.paidAt))}</div>`
+  else if (r.m.status === '已開票' && r.m.collectRequestedAt) s += `<div class="small notice"${r.m.collectNote ? ` title="${esc(r.m.collectNote)}"` : ''}>業務已通知收款 ${esc(mmdd(r.m.collectRequestedAt))}${r.m.collectNote ? `：${esc(r.m.collectNote)}` : ''}</div>`
+  return s
+}
+function actsCell(r: Row) {
+  if (r.m.status === '已申請') return '<div class="acts"><button type="button" class="act-btn primary" data-act="issue">開立發票</button><button type="button" class="act-btn" data-act="sendBack">退回</button></div>'
+  if (r.m.status === '已開票') return '<div class="acts"><button type="button" class="act-btn primary" data-act="paid">收款入帳</button><button type="button" class="act-btn" data-act="payAt">改收款日</button></div>'
+  return ''
+}
+const columns = computed<ListCol<Row>[]>(() => [
+  { colId: 'customer', headerName: '客戶 / SO', pinned: 'left', filterBy: (r) => r.o.customer, cellRenderer: (p: P) => (p.data ? `<b>${esc(p.data.o.customer)}</b><div class="sub">${canSo.value ? `<a class="link num" data-act="so">${esc(p.data.o.soNo)}</a>` : `<span class="num">${esc(p.data.o.soNo)}</span>`}</div>` : '') },
+  { colId: 'period', headerName: '期別', filterBy: (r) => r.m.label, cellRenderer: (p: P) => (p.data ? `第 ${p.data.i + 1} 期<div class="sub">${esc(p.data.m.label)}</div>` : '') },
+  { colId: 'amount', headerName: '未稅', type: 'rightAligned', filterBy: (r) => moneyBucket(r.m.amount), cellRenderer: (p: P) => (p.data ? `<span class="amt">${money(p.data.m.amount)}</span>` : '') },
+  { field: 'tax', headerName: '含稅', type: 'rightAligned', filterBy: (r) => moneyBucket(r.tax), cellRenderer: (p: P) => (p.data ? `<b class="amt">${money(p.data.tax)}</b>` : '') },
+  isReq.value
+    ? { colId: 'requestedAt', headerName: '通知開票', filterBy: (r) => month(r.m.requestedAt), cellRenderer: (p: P) => `<span class="num">${esc(mmdd(p.data?.m.requestedAt))}</span>` }
+    : { colId: 'planInvoiceAt', headerName: '預計開票', filterBy: (r) => month(r.m.planInvoiceAt), cellRenderer: (p: P) => `<span class="num">${esc(mmdd(p.data?.m.planInvoiceAt))}</span>` },
+  {
+    colId: 'planPayAt',
+    headerName: '預計收款',
+    filterBy: lateBucket,
+    cellRenderer: (p: P) => (p.data ? `<span class="num${p.data.overdue ? ' over' : ''}">${esc(mmdd(p.data.m.planPayAt))}</span>${p.data.overdue ? `<div class="small over">逾期 ${daysLate(p.data.m.planPayAt)} 天</div>` : ''}` : ''),
+  },
+  { colId: 'invoice', headerName: '發票', filterBy: (r) => (r.m.invoiceNo ? '已開立' : '未開立'), cellRenderer: (p: P) => (p.data ? invoiceCell(p.data) : '') },
+  { colId: 'owner', headerName: '業務', filterBy: (r) => r.o.owner, cellRenderer: (p: P) => esc(p.data?.o.owner) },
+  ...(canEdit.value ? [{ colId: 'act', headerName: '', filter: false, sortable: false, pinned: 'right' as const, cellRenderer: (p: P) => (p.data ? actsCell(p.data) : '') }] : []),
+])
+function onAction(act: string, r: Row) {
+  if (act === 'so') goSo(r.o.soNo)
+  else if (act === 'issue') issue(r)
+  else if (act === 'sendBack') sendBack(r)
+  else if (act === 'paid') paid(r)
+  else if (act === 'payAt') editPayAt(r)
+}
+/* 合計跟著欄位篩選後的列 */
+const grid = ref<{ api: { forEachNodeAfterFilter: (cb: (n: { data?: Row }) => void) => void } | null } | null>(null)
+const shown = ref<{ n: number; sum: number }>({ n: 0, sum: 0 })
+function onFiltered() {
+  let n = 0
+  let sum = 0
+  grid.value?.api?.forEachNodeAfterFilter((node) => {
+    if (!node.data) return
+    n++
+    sum += node.data.tax
+  })
+  shown.value = { n, sum }
+}
 </script>
 
 <template>
@@ -95,61 +158,42 @@ async function editPayAt(r: Row) {
       <button v-for="v in VIEWS" :key="v" type="button" class="chip" :class="{ on: view === v }" :aria-pressed="view === v" @click="view = v">{{ v }}<span class="count">{{ all.filter((r) => match(r, v)).length }}</span></button>
       <span v-if="soFilter" class="tag slate so-filter">只看 {{ soFilter }} <a class="link" @click="soFilter = ''">清除</a></span>
     </div>
-    <section class="panel">
-      <table class="plain-table ar">
-        <thead>
-          <tr>
-            <th>客戶 / SO</th><th>期別</th><th class="num">未稅</th><th class="num">含稅</th>
-            <th>{{ view === '待開票' ? '通知開票' : '預計開票' }}</th><th>預計收款</th><th>發票</th><th>業務</th><th v-if="canEdit"></th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="r in rows" :key="r.o.id + '-' + r.i">
-            <td><b>{{ r.o.customer }}</b><div class="muted small"><a v-if="canSo" class="link id" @click="goSo(r.o.soNo)">{{ r.o.soNo }}</a><span v-else class="id">{{ r.o.soNo }}</span></div></td>
-            <td>第 {{ r.i + 1 }} 期<div class="muted small">{{ r.m.label }}</div></td>
-            <td class="num">{{ money(r.m.amount) }}</td>
-            <td class="num"><b>{{ money(r.tax) }}</b></td>
-            <td class="id">{{ view === '待開票' ? mmdd(r.m.requestedAt) : mmdd(r.m.planInvoiceAt) }}</td>
-            <td class="id" :class="{ over: r.overdue }">{{ mmdd(r.m.planPayAt) }}<div v-if="r.overdue" class="small over">逾期 {{ daysLate(r.m.planPayAt) }} 天</div></td>
-            <td class="id">{{ r.m.invoiceNo ?? '—' }}<div v-if="r.m.paidAt" class="muted small">收款 {{ mmdd(r.m.paidAt) }}</div><div v-else-if="r.m.status === '已開票' && r.m.collectRequestedAt" class="small notice" :title="r.m.collectNote">業務已通知收款 {{ mmdd(r.m.collectRequestedAt) }}<template v-if="r.m.collectNote">：{{ r.m.collectNote }}</template></div></td>
-            <td>{{ r.o.owner }}</td>
-            <td v-if="canEdit" class="acts">
-              <template v-if="r.m.status === '已申請'">
-                <el-button size="small" type="primary" @click="issue(r)">開立發票</el-button>
-                <el-button size="small" text @click="sendBack(r)">退回</el-button>
-              </template>
-              <template v-else-if="r.m.status === '已開票'">
-                <el-button size="small" type="primary" @click="paid(r)">收款入帳</el-button>
-                <el-button size="small" text @click="editPayAt(r)">改收款日</el-button>
-              </template>
-            </td>
-          </tr>
-          <tr v-if="!rows.length"><td :colspan="canEdit ? 9 : 8" class="muted">沒有符合的期別</td></tr>
-        </tbody>
-        <tfoot v-if="rows.length">
-          <tr><td colspan="3" class="muted">共 {{ rows.length }} 期</td><td class="num"><b>{{ money(sumTax) }}</b></td><td :colspan="canEdit ? 5 : 4"></td></tr>
-        </tfoot>
-      </table>
-    </section>
+    <ListGrid :clickable="false" :key="gridKey" ref="grid" :rows="rows" :columns="columns" :storage-key="`ar-${gridKey}`" empty-text="沒有符合的期別" class="ar-grid" @action="onAction" @filtered="onFiltered" />
+    <p v-if="shown.n" class="ar-foot muted">共 {{ shown.n }} 期<span class="sum">含稅合計 <b class="amt">{{ money(shown.sum) }}</b></span></p>
   </div>
 </template>
 
 <style scoped>
-.notice {
+.ar-grid :deep(.notice) {
   color: var(--amber);
   font-weight: 600;
+}
+
+.ar-grid :deep(.small) {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+
+.ar-foot {
+  margin: 8px 2px 0;
+  font-size: 13px;
+}
+
+.ar-foot .sum {
+  margin-left: 16px;
+}
+
+.ar-foot .amt {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
 }
 
 .so-filter {
   margin-left: 8px;
 }
 
-.ar td.acts {
-  white-space: nowrap;
-  text-align: right;
-}
-
-.over {
+.ar-grid :deep(.over) {
   color: var(--red);
 }
 </style>

@@ -6,6 +6,10 @@ import { useJump } from '../../composables/useJump'
 import { orders, quotes, stock, purchaseOrders, type StockItem } from '../../mock/data'
 import { warehouseShortOf } from '../../utils/execProgress'
 import { money } from '../../utils/format'
+import ListGrid from '../../components/ListGrid.vue'
+import type { ListCol } from '../../utils/listGrid'
+import { esc } from '../../utils/html'
+import { pickFilter } from '../../utils/checkFilter'
 
 /* 等貨中的訂單：還沒驗收的訂單，逐料號列需要量、已保留、在途（PO 已下單未到）、缺量 */
 const store = useAppStore()
@@ -82,6 +86,55 @@ function release(s: StockItem) {
   if (o) store.logOrder(o, '執行', `釋放批次 ${s.batch} 回公司庫存`)
   ElMessage.info(`${s.batch} 已釋放回公司庫存`)
 }
+
+/* 三張列表（共用 ListGrid）：等貨中的訂單攤平成每個料號一列 */
+type WaitRow = { key: string; soNo: string; customer: string; product: string; ready: boolean; sku: string; name: string; need: number; held: number; inTransit: number; short: number }
+const waitRows = computed<WaitRow[]>(() => waiting.value.flatMap((w) => w.items.map((it) => ({ key: `${w.order.id}-${it.sku}`, soNo: w.order.soNo, customer: w.order.customer, product: w.order.product, ready: w.ready, ...it }))))
+const canEditAlloc = computed(() => store.can('/purchase/allocate', 'edit'))
+const qtyBucket = (n: number) => (n <= 0 ? '無' : n <= 5 ? '1–5' : n <= 20 ? '6–20' : '21 以上')
+const QTY_ORDER = ['無', '1–5', '6–20', '21 以上']
+const numCol = <R,>(colId: string, headerName: string, get: (r: R) => number, dash = false, cls = ''): ListCol<R> => ({
+  colId,
+  headerName,
+  type: 'rightAligned',
+  valueGetter: (p) => (p.data ? get(p.data) : 0),
+  ...pickFilter<R>((r) => qtyBucket(get(r)), QTY_ORDER),
+  cellRenderer: (p: { data?: R }) => {
+    if (!p.data) return ''
+    const n = get(p.data)
+    return `<span class="num${cls && n ? ` ${cls}` : ''}">${dash && !n ? '—' : n}</span>`
+  },
+})
+const waitCols: ListCol<WaitRow>[] = [
+  { field: 'soNo', headerName: 'SO', pinned: 'left', cellRenderer: (p: { data?: WaitRow }) => (p.data ? `<a class="link num" data-act="so">${esc(p.data.soNo)}</a>` : '') },
+  { field: 'customer', headerName: '客戶', getQuickFilterText: (p) => `${p.data.customer} ${p.data.product}`, cellRenderer: (p: { data?: WaitRow }) => (p.data ? `${esc(p.data.customer)}<div class="sub">${esc(p.data.product)}</div>` : '') },
+  { field: 'name', headerName: '料號', getQuickFilterText: (p) => `${p.data.name} ${p.data.sku}`, cellRenderer: (p: { data?: WaitRow }) => (p.data ? `${esc(p.data.name)}<div class="sub">${esc(p.data.sku)}</div>` : '') },
+  numCol<WaitRow>('need', '需要', (r) => r.need),
+  numCol<WaitRow>('held', '已保留', (r) => r.held),
+  numCol<WaitRow>('inTransit', '在途', (r) => r.inTransit, true),
+  numCol<WaitRow>('short', '缺', (r) => r.short, true, 'short'),
+  { colId: 'ready', headerName: '狀態', valueGetter: (p) => (p.data?.ready ? '料齊' : '等貨'), filterBy: (r) => (r.ready ? '料齊' : '等貨'), cellRenderer: (p: { data?: WaitRow }) => (p.data ? `<span class="tag ${p.data.ready ? 'olive' : 'amber'}">${p.data.ready ? '料齊' : '等貨'}</span>` : '') },
+]
+const itemCol: ListCol<StockItem> = { field: 'name', headerName: '料號', pinned: 'left', getQuickFilterText: (p) => `${p.data.name} ${p.data.sku}`, cellRenderer: (p: { data?: StockItem }) => (p.data ? `${esc(p.data.name)}<div class="sub">${esc(p.data.sku)}</div>` : '') }
+const freeCols: ListCol<StockItem>[] = [
+  itemCol,
+  { field: 'batch', headerName: '批次', cellRenderer: (p: { data?: StockItem }) => (p.data ? `<span class="num">${esc(p.data.batch)}</span>${p.data.poNo ? `<div class="sub">PO ${esc(p.data.poNo)}</div>` : ''}` : '') },
+  { field: 'receivedAt', headerName: '進貨日', filterBy: (r) => r.receivedAt.slice(0, 7), cellRenderer: (p: { data?: StockItem }) => `<span class="num">${esc(p.data?.receivedAt)}</span>` },
+  numCol<StockItem>('free', '可用', (r) => r.qty - r.reserved),
+  { field: 'unitCost', headerName: '批次成本', type: 'rightAligned', filterBy: (r) => (r.unitCost < 10_000 ? '1 萬以下' : r.unitCost < 100_000 ? '1–10 萬' : '10 萬以上'), cellRenderer: (p: { data?: StockItem }) => (p.data ? `<span class="amt">${money(p.data.unitCost)}</span>` : '') },
+  { colId: 'act', headerName: '', filter: false, sortable: false, cellRenderer: () => (canEditAlloc.value ? '<span class="acts"><button type="button" class="act-btn" data-act="assign">分配給 SO</button></span>' : '') },
+]
+const heldCols: ListCol<StockItem>[] = [
+  itemCol,
+  { field: 'batch', headerName: '批次', cellRenderer: (p: { data?: StockItem }) => `<span class="num">${esc(p.data?.batch)}</span>` },
+  numCol<StockItem>('reserved', '保留', (r) => r.reserved),
+  { field: 'reservedFor', headerName: '保留給', cellRenderer: (p: { data?: StockItem }) => `<span class="num">${esc(p.data?.reservedFor)}</span>` },
+  { colId: 'act', headerName: '', filter: false, sortable: false, cellRenderer: () => (canEditAlloc.value ? '<span class="acts"><button type="button" class="act-btn" data-act="release">釋放回庫存</button></span>' : '') },
+]
+function onStockAction(act: string, s: StockItem) {
+  if (act === 'assign') startAssign(s)
+  else if (act === 'release') release(s)
+}
 </script>
 
 <template>
@@ -94,60 +147,17 @@ function release(s: StockItem) {
 
     <section class="panel">
       <div class="panel-head"><h2>等貨中的訂單</h2></div>
-      <table class="plain-table">
-        <thead><tr><th>SO</th><th>客戶</th><th>料號</th><th class="num">需要</th><th class="num">已保留</th><th class="num">在途</th><th class="num">缺</th><th>狀態</th></tr></thead>
-        <tbody>
-          <template v-for="w in waiting" :key="w.order.id">
-            <tr v-for="(it, i) in w.items" :key="it.sku">
-              <td v-if="i === 0" class="id" :rowspan="w.items.length"><a class="link" @click="goSo(w.order.soNo)">{{ w.order.soNo }}</a></td>
-              <td v-if="i === 0" :rowspan="w.items.length">{{ w.order.customer }}<div class="muted small">{{ w.order.product }}</div></td>
-              <td>{{ it.name }}<div class="muted small">{{ it.sku }}</div></td>
-              <td class="num">{{ it.need }}</td>
-              <td class="num">{{ it.held }}</td>
-              <td class="num">{{ it.inTransit || '—' }}</td>
-              <td class="num" :class="{ short: it.short }">{{ it.short || '—' }}</td>
-              <td v-if="i === 0" :rowspan="w.items.length"><span class="tag" :class="w.ready ? 'olive' : 'amber'">{{ w.ready ? '料齊' : '等貨' }}</span></td>
-            </tr>
-            <tr v-if="!w.items.length"><td class="id"><a class="link" @click="goSo(w.order.soNo)">{{ w.order.soNo }}</a></td><td>{{ w.order.customer }}</td><td colspan="6" class="muted">全部是自有工程，不需要貨</td></tr>
-          </template>
-          <tr v-if="!waiting.length"><td colspan="8" class="muted">目前沒有等貨中的訂單</td></tr>
-        </tbody>
-      </table>
+      <ListGrid :clickable="false" :rows="waitRows" :columns="waitCols" storage-key="alloc-waiting" empty-text="目前沒有等貨中的訂單" @action="(act: string, r: WaitRow) => act === 'so' && goSo(r.soNo)" />
     </section>
 
     <div class="two">
       <section class="panel">
         <div class="panel-head"><h2>可分配的庫存</h2></div>
-        <table class="plain-table">
-          <thead><tr><th>料號</th><th>批次</th><th>進貨日</th><th class="num">可用</th><th class="num">批次成本</th><th></th></tr></thead>
-          <tbody>
-            <tr v-for="s in free" :key="s.batch">
-              <td>{{ s.name }}<div class="muted small">{{ s.sku }}</div></td>
-              <td class="id">{{ s.batch }}<div v-if="s.poNo" class="muted small">PO {{ s.poNo }}</div></td>
-              <td class="id">{{ s.receivedAt }}</td>
-              <td class="num">{{ s.qty - s.reserved }}</td>
-              <td class="num">{{ money(s.unitCost) }}</td>
-              <td><el-button v-if="store.can('/purchase/allocate', 'edit')" size="small" @click="startAssign(s)">分配給 SO</el-button></td>
-            </tr>
-            <tr v-if="!free.length"><td colspan="6" class="muted">沒有可分配的庫存</td></tr>
-          </tbody>
-        </table>
+        <ListGrid :clickable="false" :rows="free" :columns="freeCols" storage-key="alloc-free" empty-text="沒有可分配的庫存" @action="onStockAction" />
       </section>
       <section class="panel">
         <div class="panel-head"><h2>已保留給 SO 的批次</h2></div>
-        <table class="plain-table">
-          <thead><tr><th>料號</th><th>批次</th><th class="num">保留</th><th>保留給</th><th></th></tr></thead>
-          <tbody>
-            <tr v-for="s in held" :key="s.batch">
-              <td>{{ s.name }}<div class="muted small">{{ s.sku }}</div></td>
-              <td class="id">{{ s.batch }}</td>
-              <td class="num">{{ s.reserved }}</td>
-              <td class="id">{{ s.reservedFor }}</td>
-              <td><el-button v-if="store.can('/purchase/allocate', 'edit')" size="small" text @click="release(s)">釋放回庫存</el-button></td>
-            </tr>
-            <tr v-if="!held.length"><td colspan="5" class="muted">目前沒有保留中的批次</td></tr>
-          </tbody>
-        </table>
+        <ListGrid :clickable="false" :rows="held" :columns="heldCols" storage-key="alloc-held" empty-text="目前沒有保留中的批次" @action="onStockAction" />
       </section>
     </div>
 
@@ -191,9 +201,14 @@ function release(s: StockItem) {
   gap: 14px;
 }
 
-.short {
+.short,
+.panel :deep(.short) {
   color: var(--red);
   font-weight: 600;
+}
+
+.two > .panel {
+  min-width: 0;
 }
 
 .small {

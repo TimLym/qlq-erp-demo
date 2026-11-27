@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Paperclip, Plus } from '@element-plus/icons-vue'
 import type { Deal } from '../mock/data'
@@ -10,7 +10,8 @@ import { dateTime } from '../utils/format'
  * 案件留言：商機與 SO 共用同一條時間軸（留言掛在案件上，只存一份）。
  * 商機轉 SO 後在商機抽屜唯讀；SO 抽屜照常留言，看得到 SO 成立前的留言。
  */
-const props = withDefaults(defineProps<{ deal: Deal; readonly?: boolean; canManageMembers?: boolean; active?: boolean }>(), { active: true })
+/* fill：放在 SO 抽屜右欄，填滿高度、只有留言清單捲動、輸入框固定在底部 */
+const props = withDefaults(defineProps<{ deal: Deal; readonly?: boolean; canManageMembers?: boolean; active?: boolean; fill?: boolean }>(), { active: true })
 const emit = defineEmits<{ (e: 'add-member'): void }>()
 const store = useAppStore()
 
@@ -20,6 +21,11 @@ const participants = computed(() => store.participantsOf(props.deal))
 const isMentioningMe = (c: { mentionIds?: string[] }) => !!c.mentionIds?.includes(store.currentUserId)
 /* 切到留言頁簽才把這個案件對我的提及標為已讀 */
 watch([() => props.active, () => props.deal.id], ([on, id]) => { if (on) store.markMentionsRead(id) }, { immediate: true })
+/* 填滿模式：新留言在最下面，打開與送出後捲到底 */
+const listRef = ref<HTMLElement | null>(null)
+watch([() => list.value.length, listRef], () => {
+  if (props.fill) nextTick(() => listRef.value && (listRef.value.scrollTop = listRef.value.scrollHeight))
+}, { immediate: true })
 
 const draft = ref('')
 const composerRef = ref<{ focus: () => void } | null>(null)
@@ -59,12 +65,12 @@ defineExpose({ count: computed(() => list.value.length) })
 </script>
 
 <template>
-  <div class="case-comments">
+  <div class="case-comments" :class="{ fill }">
     <div v-if="!readonly" class="people-bar">
       <button v-for="x in people" :key="x.u.id" type="button" class="avatar" :class="x.cls" :title="`${x.u.name} · ${x.kind}${x.u.id === store.currentUserId ? '（你）' : '，點一下 @ 他'}`" :disabled="x.u.id === store.currentUserId" @click="tagPerson(x.u.name)">{{ x.u.name.slice(0, 1) }}</button>
       <button v-if="canManageMembers" type="button" class="avatar add" title="加入協作成員" @click="emit('add-member')"><el-icon><Plus /></el-icon></button>
     </div>
-    <ul class="comments">
+    <ul ref="listRef" class="comments">
       <li v-for="c in list" :key="c.id" :class="{ me: isMentioningMe(c) }">
         <div class="c-head">
           <b>{{ c.author }}</b>
@@ -76,7 +82,7 @@ defineExpose({ count: computed(() => list.value.length) })
       <li v-if="!list.length" class="muted empty-row">還沒有留言。</li>
     </ul>
     <div v-if="!readonly" class="composer">
-      <el-input ref="composerRef" v-model="draft" type="textarea" :rows="3" placeholder="輸入留言；@ 提及案件參與者" />
+      <el-input ref="composerRef" v-model="draft" type="textarea" :rows="fill ? 2 : 3" placeholder="輸入留言；@ 提及案件參與者" />
       <div class="composer-actions">
         <el-button size="small" :icon="Paperclip">附加檔案</el-button>
         <el-button size="small" type="primary" @click="post">送出留言</el-button>
@@ -182,6 +188,31 @@ defineExpose({ count: computed(() => list.value.length) })
   gap: 4px;
   color: var(--teal);
   font-size: 13px;
+}
+
+.fill {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.fill .people-bar,
+.fill .composer {
+  flex: none;
+}
+
+.fill .comments {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0;
+  padding-right: 4px;
+}
+
+.fill .composer {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
 }
 
 .composer-actions {

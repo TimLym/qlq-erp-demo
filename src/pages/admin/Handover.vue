@@ -4,6 +4,9 @@ import { ElMessage } from 'element-plus'
 import { handovers as seed, users, type HandoverCase } from '../../mock/data'
 import { useAppStore } from '../../stores/app'
 import { localToday } from '../../utils/format'
+import ListGrid from '../../components/ListGrid.vue'
+import type { ListCol } from '../../utils/listGrid'
+import { esc } from '../../utils/html'
 
 const store = useAppStore()
 
@@ -11,6 +14,16 @@ const cases = ref<HandoverCase[]>(seed.map((h) => ({ ...h })))
 const tab = ref<'待交接' | '已完成'>('待交接')
 const list = computed(() => cases.value.filter((h) => h.status === tab.value))
 const pendingCount = computed(() => cases.value.filter((h) => h.status === '待交接').length)
+const doneList = computed(() => cases.value.filter((h) => h.status === '已完成'))
+
+/* 已完成／歷史列表（共用 ListGrid）；待交接那張每列有接手業務下拉，維持原表格 */
+const doneColumns: ListCol<HandoverCase>[] = [
+  { field: 'customer', headerName: '客戶', cellRenderer: (p: { data?: HandoverCase }) => (p.data ? `<span><b>${esc(p.data.customer)}</b><span class="muted"> ${esc(p.data.customerDept)}</span></span>` : '') },
+  { field: 'leavingUser', headerName: '離職業務' },
+  { field: 'leaveDate', headerName: '離職日', filterBy: (r) => r.leaveDate.slice(0, 7), cellRenderer: (p: { data?: HandoverCase }) => `<span class="num">${esc(p.data?.leaveDate)}</span>` },
+  { field: 'successor', headerName: '接手業務' },
+  { field: 'completedAt', headerName: '完成日', filterBy: (r) => r.completedAt?.slice(0, 7), cellRenderer: (p: { data?: HandoverCase }) => `<span class="num">${esc(p.data?.completedAt)}</span>` },
+]
 
 const salesUsers = users.filter((u) => u.role === '業務' || u.role === '業務主管')
 const bulkSuccessor = ref('')
@@ -74,21 +87,9 @@ function complete(h: HandoverCase) {
           </table>
         </section>
       </el-tab-pane>
-      <el-tab-pane name="已完成" label="已完成／歷史">
+      <el-tab-pane name="已完成" label="已完成／歷史" lazy>
         <section class="panel">
-          <table class="plain-table">
-            <thead><tr><th>客戶</th><th>離職業務</th><th>離職日</th><th>接手業務</th><th>完成日</th></tr></thead>
-            <tbody>
-              <tr v-for="h in list" :key="h.id">
-                <td><b>{{ h.customer }}</b><span class="muted"> {{ h.customerDept }}</span></td>
-                <td>{{ h.leavingUser }}</td>
-                <td class="id">{{ h.leaveDate }}</td>
-                <td>{{ h.successor }}</td>
-                <td class="id">{{ h.completedAt }}</td>
-              </tr>
-              <tr v-if="!list.length"><td colspan="5" class="empty">尚無完成的交接。</td></tr>
-            </tbody>
-          </table>
+          <ListGrid :clickable="false" :rows="doneList" :columns="doneColumns" storage-key="handover-done" empty-text="尚無完成的交接。" />
         </section>
       </el-tab-pane>
     </el-tabs>

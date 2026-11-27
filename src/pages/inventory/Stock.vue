@@ -1,10 +1,15 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, nextTick } from 'vue'
+import { computed, ref, onMounted, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { stock, stockHolds, deals, TODAY, addDays, type StockHold } from '../../mock/data'
 import { useAppStore } from '../../stores/app'
 import { money } from '../../utils/format'
+import ListGrid from '../../components/ListGrid.vue'
+import type { ListCol } from '../../utils/listGrid'
+import { esc } from '../../utils/html'
+import { moneyBucket, MONEY_BUCKETS, pickFilter } from '../../utils/checkFilter'
+import type { GridApi } from 'ag-grid-community'
 
 const store = useAppStore()
 /* 業務看得到數量，看不到成本 */
@@ -22,7 +27,8 @@ onMounted(async () => {
   hl.value = batch
   router.replace({ query: {} })
   await nextTick()
-  document.querySelector('tr.hl')?.scrollIntoView({ block: 'center' })
+  /* 表格畫好列之後才找得到那一批 */
+  setTimeout(() => document.querySelector('.stock-grid .ag-row.hl')?.scrollIntoView({ block: 'center' }), 300)
   setTimeout(() => (hl.value = null), 2500)
 })
 /* 預留貨：採購核准（可縮短天數）或退回；保留中可提前釋放 */
@@ -54,6 +60,23 @@ const groups = computed(() => {
   })
   return [...m.entries()].map(([sku, rows]) => ({ sku, name: rows[0]!.name, rows: rows.sort((a, b) => a.receivedAt.localeCompare(b.receivedAt)) }))
 })
+
+/* 批次列表（共用 ListGrid）：每個料號依進貨日先進先出，出庫順序在料號內編號 */
+type StockRow = (typeof stock)[number] & { order: number }
+const rows = computed<StockRow[]>(() => groups.value.flatMap((g) => g.rows.map((r, i) => ({ ...r, order: i + 1 }))))
+type Cell = { data?: StockRow }
+const qtyBucket = (n: number) => (n <= 0 ? '0' : n <= 5 ? '1–5' : n <= 20 ? '6–20' : '21 以上')
+const columns: ListCol<StockRow>[] = [
+  { field: 'name', headerName: '品名', pinned: 'left', cellRenderer: (p: Cell) => (p.data ? `${esc(p.data.name)}<div class="sub num">${esc(p.data.sku)}</div>` : '') },
+  { field: 'batch', headerName: '單號', cellRenderer: (p: Cell) => `<span class="num">${esc(p.data?.batch)}</span>` },
+  { field: 'receivedAt', headerName: '進貨日', filterBy: (r) => r.receivedAt.slice(0, 7), cellRenderer: (p: Cell) => `<span class="num">${esc(p.data?.receivedAt)}</span>` },
+  { colId: 'free', headerName: '可用數量', type: 'rightAligned', valueGetter: (p) => (p.data ? p.data.qty - p.data.reserved : 0), ...pickFilter<StockRow>((r) => qtyBucket(r.qty - r.reserved), ['0', '1–5', '6–20', '21 以上']), cellRenderer: (p: Cell) => (p.data ? `<span class="num">${p.data.qty - p.data.reserved}</span>` : '') },
+  { field: 'unitCost', headerName: '單位成本', type: 'rightAligned', hide: !showCost.value, ...pickFilter<StockRow>((r) => (showCost.value ? (r.unitCost < 10_000 ? '1 萬以下' : r.unitCost < 100_000 ? '1–10 萬' : '10 萬以上') : null), ['1 萬以下', '1–10 萬', '10 萬以上']), cellRenderer: (p: Cell) => (!p.data ? '' : showCost.value ? `<span class="amt">${money(p.data.unitCost)}</span>` : '—') },
+  { colId: 'batchCost', headerName: '批次成本', type: 'rightAligned', hide: !showCost.value, valueGetter: (p) => (p.data && showCost.value ? p.data.qty * p.data.unitCost : 0), ...pickFilter<StockRow>((r) => (showCost.value ? moneyBucket(r.qty * r.unitCost) : null), MONEY_BUCKETS), cellRenderer: (p: Cell) => (!p.data ? '' : showCost.value ? `<span class="amt">${money(p.data.qty * p.data.unitCost)}</span>` : '—') },
+  { field: 'order', headerName: '出庫順序', type: 'rightAligned', cellRenderer: (p: Cell) => `<span class="num">${p.data?.order ?? ''}</span>` },
+]
+const grid = ref<{ api: GridApi<StockRow> | null } | null>(null)
+watch(hl, () => grid.value?.api?.redrawRows())
 </script>
 
 <template>
@@ -95,25 +118,7 @@ const groups = computed(() => {
         </tbody>
       </table>
     </section>
-    <section v-for="g in groups" :key="g.sku" class="panel sku">
-      <div class="panel-head">
-        <h2>{{ g.name }}<span class="muted sub num">{{ g.sku }}</span></h2>
-      </div>
-      <table class="plain-table">
-        <thead><tr><th>單號</th><th>進貨日</th><th class="num">可用數量</th><th v-if="showCost" class="num">單位成本</th><th v-if="showCost" class="num">批次成本</th><th class="num">出庫順序</th></tr></thead>
-        <tbody>
-          <tr v-for="(r, i) in g.rows" :key="r.batch" :class="{ hl: isHl(r.batch) }">
-            <td class="id">{{ r.batch }}</td>
-            <td class="id">{{ r.receivedAt }}</td>
-            <td class="num">{{ r.qty - r.reserved }}</td>
-            <td v-if="showCost" class="num">{{ money(r.unitCost) }}</td>
-            <td v-if="showCost" class="num">{{ money(r.qty * r.unitCost) }}</td>
-            <td class="num">{{ i + 1 }}</td>
-          </tr>
-        </tbody>
-      </table>
-    </section>
-    <p v-if="!groups.length" class="muted">沒有符合的庫存</p>
+    <ListGrid :clickable="false" ref="grid" class="stock-grid" :rows="rows" :columns="columns" storage-key="stock-batches" empty-text="沒有符合的庫存" :row-class="(r: StockRow) => (isHl(r.batch) ? 'hl' : undefined)" />
   </div>
 </template>
 
@@ -143,7 +148,7 @@ const groups = computed(() => {
   white-space: nowrap;
 }
 
-tr.hl td {
+.stock-grid :deep(.ag-row.hl) {
   background: color-mix(in srgb, var(--amber, #d49a1a) 14%, var(--surface));
   transition: background 0.4s;
 }

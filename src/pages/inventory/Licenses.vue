@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, onMounted } from 'vue'
+import { moneyBucket } from '../../utils/checkFilter'
 import { useRoute, useRouter } from 'vue-router'
 import { expiryKinds, maskKey, REG_CHASE_DAYS, type Device, type ServiceContract } from '../../mock/data'
 import { useAppStore } from '../../stores/app'
@@ -7,6 +8,9 @@ import DeviceDrawer from '../../components/DeviceDrawer.vue'
 import DeviceRegisterDialog from '../../components/DeviceRegisterDialog.vue'
 import ContractDrawer from '../../components/ContractDrawer.vue'
 import ContractDialog from '../../components/ContractDialog.vue'
+import ListGrid from '../../components/ListGrid.vue'
+import { month, type ListCol } from '../../utils/listGrid'
+import { esc } from '../../utils/html'
 
 /*
  * 到期管控（照現行 ERP「到期／設備管控」，收斂成三頁簽）：
@@ -67,6 +71,72 @@ const creating = ref(false)
 
 const device = ref<Device | null>(null)
 const contract = ref<ServiceContract | null>(null)
+/* 列表欄位（共用 ListGrid：每欄勾選篩選、欄寬依內容、欄位顯示與固定） */
+type ExpRow = (typeof expRows.value)[number]
+type RegRow = (typeof regRows.value)[number]
+type P<R> = { data?: R }
+const soCell = (soNo?: string) => (!soNo ? '' : soLink.value ? `<a class="link num" data-act="so">${esc(soNo)}</a>` : `<span class="num">${esc(soNo)}</span>`)
+const custCell = (customer: string, soNo?: string, owner?: string) => `<b>${esc(customer)}</b><div class="sub">${[soCell(soNo), owner ? esc(owner) : ''].filter(Boolean).join(' · ')}</div>`
+const LEFT_BUCKETS = ['已到期', '30 天內', '31–90 天', '91–180 天', '181 天以上']
+const leftBucket = (d: number) => (d < 0 ? LEFT_BUCKETS[0]! : d <= 30 ? LEFT_BUCKETS[1]! : d <= 90 ? LEFT_BUCKETS[2]! : d <= 180 ? LEFT_BUCKETS[3]! : LEFT_BUCKETS[4]!)
+const PASSED_BUCKETS = [`${REG_CHASE_DAYS} 天內`, `逾 ${REG_CHASE_DAYS} 天`]
+const devName = (d: Device) => `${esc(d.name)}${d.qty > 1 ? ` × ${d.qty}` : ''}<div class="sub num">${esc(d.sku)} · ${d.kind === '硬體' ? '硬體' : '授權'}</div>`
+
+const expCols: ListCol<ExpRow>[] = [
+  { colId: 'customer', headerName: '客戶 / SO', pinned: 'left', filterBy: (r) => r.customer, cellRenderer: (p: P<ExpRow>) => (p.data ? custCell(p.data.customer, p.data.soNo, p.data.owner) : '') },
+  { colId: 'kind', headerName: '類型', filterBy: (r) => kindLabel(r.kind), cellRenderer: (p: P<ExpRow>) => (p.data ? `<span class="tag teal">${esc(kindLabel(p.data.kind))}</span>` : '') },
+  { colId: 'name', headerName: '項目', filterBy: (r) => r.name, cellRenderer: (p: P<ExpRow>) => (p.data ? `${esc(p.data.name)}${p.data.device && p.data.device.qty > 1 ? ` × ${p.data.device.qty}` : ''}` : '') },
+  { field: 'expires', headerName: '到期日', filterBy: (r) => month(r.expires), cellRenderer: (p: P<ExpRow>) => `<span class="num">${esc(p.data?.expires)}</span>` },
+  {
+    field: 'left',
+    headerName: '剩餘天數',
+    type: 'rightAligned',
+    filterBy: (r) => leftBucket(r.left),
+    cellRenderer: (p: P<ExpRow>) => {
+      if (!p.data) return ''
+      const r = p.data
+      const cls = r.left < 0 ? ' over' : r.left <= store.remindDaysOf(r.kind) ? ' warn' : ''
+      return `<span class="num${cls}">${r.left}</span>`
+    },
+  },
+]
+const regBase: ListCol<RegRow>[] = [
+  { colId: 'device', headerName: '設備', pinned: 'left', filterBy: (x) => x.d.name, cellRenderer: (p: P<RegRow>) => (p.data ? devName(p.data.d) : '') },
+  { colId: 'customer', headerName: '客戶 / SO', filterBy: (x) => x.d.customer, cellRenderer: (p: P<RegRow>) => (p.data ? custCell(p.data.d.customer, p.data.d.soNo) : '') },
+]
+const regPendingCols: ListCol<RegRow>[] = [
+  ...regBase,
+  { colId: 'source', headerName: '出貨單／PO', filterBy: (x) => x.d.source, cellRenderer: (p: P<RegRow>) => `<span class="num">${esc(p.data?.d.source)}</span>` },
+  { colId: 'deliveredAt', headerName: '送達', filterBy: (x) => month(x.d.deliveredAt), cellRenderer: (p: P<RegRow>) => `<span class="num">${esc(p.data?.d.deliveredAt)}</span>` },
+  { field: 'days', headerName: '已過天數', type: 'rightAligned', filterBy: (x) => (x.days > REG_CHASE_DAYS ? PASSED_BUCKETS[1]! : PASSED_BUCKETS[0]!), cellRenderer: (p: P<RegRow>) => (p.data ? `<span class="num${p.data.days > REG_CHASE_DAYS ? ' over' : ''}">${p.data.days}</span>` : '') },
+  { colId: 'act', headerName: '', filter: false, sortable: false, cellRenderer: () => (canRegister.value ? '<div class="acts"><button type="button" class="act-btn primary" data-act="register">登錄</button></div>' : '') },
+]
+const regDoneCols: ListCol<RegRow>[] = [
+  ...regBase,
+  { colId: 'key', headerName: '序號／金鑰', filter: false, cellRenderer: (p: P<RegRow>) => (p.data ? `<span class="num">${esc(p.data.d.kind === '硬體' ? p.data.d.serial : maskKey(p.data.d.licenseKey))}</span>` : '') },
+  { colId: 'expires', headerName: '到期日', filterBy: (x) => month(x.d.expires), cellRenderer: (p: P<RegRow>) => `<span class="num">${esc(p.data?.d.expires)}</span>` },
+  { colId: 'registered', headerName: '登錄', filterBy: (x) => x.d.registeredBy, cellRenderer: (p: P<RegRow>) => (p.data ? `${esc(p.data.d.registeredBy)}<div class="sub num">${esc(p.data.d.registeredAt)}</div>` : '') },
+]
+const cCols: ListCol<ServiceContract>[] = [
+  { field: 'contractNo', headerName: '合約編號', pinned: 'left', cellRenderer: (p: P<ServiceContract>) => `<span class="num">${esc(p.data?.contractNo)}</span>` },
+  { colId: 'customer', headerName: '客戶 / SO', filterBy: (c) => c.customer, cellRenderer: (p: P<ServiceContract>) => (p.data ? custCell(p.data.customer, p.data.soNo, p.data.owner) : '') },
+  { field: 'type', headerName: '類型', cellRenderer: (p: P<ServiceContract>) => (p.data ? `<span class="tag teal">${esc(p.data.type)}</span>` : '') },
+  { colId: 'lines', headerName: '項目', filterBy: (c) => c.lines.map((l) => l.name).join('、'), cellRenderer: (p: P<ServiceContract>) => esc(p.data?.lines.map((l) => l.name).join('、')) },
+  { colId: 'range', headerName: '起訖', filterBy: (c) => month(c.end), cellRenderer: (p: P<ServiceContract>) => (p.data ? `<div class="num small">${esc(p.data.start)}</div><div class="num small">${esc(p.data.end)}</div>` : '') },
+  { field: 'amount', headerName: '金額（未稅）', type: 'rightAligned', filterBy: (c) => moneyBucket(c.amount), cellRenderer: (p: P<ServiceContract>) => `<span class="amt">${p.data ? p.data.amount.toLocaleString() : ''}</span>` },
+  { colId: 'status', headerName: '狀態', filterBy: (c) => cStatus(c), cellRenderer: (p: P<ServiceContract>) => (p.data ? `<span class="tag ${cTone(cStatus(p.data))}">${esc(cStatus(p.data))}</span>` : '') },
+]
+function onExpAction(act: string, r: ExpRow) {
+  if (act === 'so' && r.soNo) goSo(r.soNo)
+}
+function onRegAction(act: string, x: RegRow) {
+  if (act === 'so') goSo(x.d.soNo)
+  else if (act === 'register') registering.value = x.d
+}
+function onCAction(act: string, c: ServiceContract) {
+  if (act === 'so' && c.soNo) goSo(c.soNo)
+}
+
 onMounted(() => {
   const t = route.query.tab as string | undefined
   if (t === 'reg' || t === 'contracts') tab.value = t
@@ -107,22 +177,7 @@ onMounted(() => {
         </div>
         <el-checkbox v-model="soonOnly">只看提醒期內</el-checkbox>
       </div>
-      <section class="panel">
-        <table class="plain-table fixed">
-          <colgroup><col class="c-cust" /><col class="c-kind" /><col /><col class="c-date" /><col class="c-left" /></colgroup>
-          <thead><tr><th>客戶 / SO</th><th>類型</th><th>項目</th><th>到期日</th><th class="num">剩餘天數</th></tr></thead>
-          <tbody>
-            <tr v-for="r in expRows" :key="r.key" class="row" @click="r.device ? (device = r.device) : (contract = r.contract ?? null)">
-              <td><b>{{ r.customer }}</b><div class="muted small"><template v-if="r.soNo"><a v-if="soLink" class="link" @click.stop="goSo(r.soNo)">{{ r.soNo }}</a><template v-else>{{ r.soNo }}</template> · </template>{{ r.owner }}</div></td>
-              <td><span class="tag teal">{{ kindLabel(r.kind) }}</span></td>
-              <td>{{ r.name }}<template v-if="r.device && r.device.qty > 1"> × {{ r.device.qty }}</template></td>
-              <td class="id">{{ r.expires }}</td>
-              <td class="num" :class="{ warn: r.left <= store.remindDaysOf(r.kind) && r.left >= 0, over: r.left < 0 }">{{ r.left }}</td>
-            </tr>
-            <tr v-if="!expRows.length"><td colspan="5" class="muted">沒有符合的項目</td></tr>
-          </tbody>
-        </table>
-      </section>
+      <ListGrid :rows="expRows" :columns="expCols" storage-key="licenses-expiry" empty-text="沒有符合的項目" @row-click="(r: ExpRow) => (r.device ? (device = r.device) : (contract = r.contract ?? null))" @action="onExpAction" />
     </template>
 
     <template v-else-if="tab === 'reg'">
@@ -133,34 +188,8 @@ onMounted(() => {
         </div>
         <span v-if="overdueCount" class="tag red">逾 {{ REG_CHASE_DAYS }} 天未登錄 {{ overdueCount }}</span>
       </div>
-      <section class="panel">
-        <table class="plain-table fixed">
-          <colgroup v-if="regView === '待登錄'"><col /><col class="c-cust" /><col class="c-src" /><col class="c-date" /><col class="c-left" /><col class="c-act" /></colgroup>
-          <colgroup v-else><col /><col class="c-cust" /><col class="c-id" /><col class="c-date" /><col class="c-who" /></colgroup>
-          <thead>
-            <tr v-if="regView === '待登錄'"><th>設備</th><th>客戶 / SO</th><th>出貨單／PO</th><th>送達</th><th class="num">已過天數</th><th></th></tr>
-            <tr v-else><th>設備</th><th>客戶 / SO</th><th>序號／金鑰</th><th>到期日</th><th>登錄</th></tr>
-          </thead>
-          <tbody>
-            <tr v-for="x in regRows" :key="x.d.id" class="row" @click="device = x.d">
-              <td>{{ x.d.name }}<template v-if="x.d.qty > 1"> × {{ x.d.qty }}</template><div class="muted small id">{{ x.d.sku }} · {{ x.d.kind === '硬體' ? '硬體' : '授權' }}</div></td>
-              <td><b>{{ x.d.customer }}</b><div class="muted small"><a v-if="soLink" class="link" @click.stop="goSo(x.d.soNo)">{{ x.d.soNo }}</a><template v-else>{{ x.d.soNo }}</template></div></td>
-              <template v-if="regView === '待登錄'">
-                <td class="id">{{ x.d.source }}</td>
-                <td class="id">{{ x.d.deliveredAt }}</td>
-                <td class="num" :class="{ over: x.days > REG_CHASE_DAYS }">{{ x.days }}</td>
-                <td class="right"><el-button v-if="canRegister" size="small" type="primary" @click.stop="registering = x.d">登錄</el-button></td>
-              </template>
-              <template v-else>
-                <td class="id">{{ x.d.kind === '硬體' ? x.d.serial : maskKey(x.d.licenseKey) }}</td>
-                <td class="id">{{ x.d.expires }}</td>
-                <td>{{ x.d.registeredBy }}<div class="muted small id">{{ x.d.registeredAt }}</div></td>
-              </template>
-            </tr>
-            <tr v-if="!regRows.length"><td :colspan="regView === '待登錄' ? 6 : 5" class="muted">沒有符合的設備</td></tr>
-          </tbody>
-        </table>
-      </section>
+      <ListGrid v-if="regView === '待登錄'" key="reg-pending" :rows="regRows" :columns="regPendingCols" storage-key="licenses-reg-pending" empty-text="沒有符合的設備" @row-click="(x: RegRow) => (device = x.d)" @action="onRegAction" />
+      <ListGrid v-else key="reg-done" :rows="regRows" :columns="regDoneCols" storage-key="licenses-reg-done" empty-text="沒有符合的設備" @row-click="(x: RegRow) => (device = x.d)" @action="onRegAction" />
     </template>
 
     <template v-else>
@@ -169,24 +198,7 @@ onMounted(() => {
           <button v-for="v in (['全部', '草稿', '生效', '已到期', '已終止'] as const)" :key="v" type="button" class="chip" :class="{ on: cView === v }" @click="cView = v">{{ v }}<span class="count">{{ cCount(v) }}</span></button>
         </div>
       </div>
-      <section class="panel">
-        <table class="plain-table fixed">
-          <colgroup><col class="c-no" /><col class="c-cust" /><col class="c-kind" /><col /><col class="c-range" /><col class="c-amt" /><col class="c-st" /></colgroup>
-          <thead><tr><th>合約編號</th><th>客戶 / SO</th><th>類型</th><th>項目</th><th>起訖</th><th class="num">金額（未稅）</th><th>狀態</th></tr></thead>
-          <tbody>
-            <tr v-for="c in cRows" :key="c.id" class="row" @click="contract = c">
-              <td class="id">{{ c.contractNo }}</td>
-              <td><b>{{ c.customer }}</b><div class="muted small"><template v-if="c.soNo"><a v-if="soLink" class="link" @click.stop="goSo(c.soNo)">{{ c.soNo }}</a><template v-else>{{ c.soNo }}</template> · </template>{{ c.owner }}</div></td>
-              <td><span class="tag teal">{{ c.type }}</span></td>
-              <td>{{ c.lines.map((l) => l.name).join('、') }}</td>
-              <td class="id small">{{ c.start }}<br />{{ c.end }}</td>
-              <td class="num">{{ c.amount.toLocaleString() }}</td>
-              <td><span class="tag" :class="cTone(cStatus(c))">{{ cStatus(c) }}</span></td>
-            </tr>
-            <tr v-if="!cRows.length"><td colspan="7" class="muted">沒有符合的合約</td></tr>
-          </tbody>
-        </table>
-      </section>
+      <ListGrid :rows="cRows" :columns="cCols" storage-key="licenses-contracts" empty-text="沒有符合的合約" @row-click="(c: ServiceContract) => (contract = c)" @action="onCAction" />
     </template>
 
     <DeviceDrawer :device="device" @close="device = null" />
@@ -200,23 +212,7 @@ onMounted(() => {
 .tabs { margin-bottom: 4px; }
 .bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
 .bar .chips { margin: 0; }
-.fixed { table-layout: fixed; }
-.c-cust { width: 24%; }
-.c-kind { width: 11%; }
-.c-date { width: 13%; }
-.c-left { width: 10%; }
-.c-src { width: 17%; }
-.c-act { width: 90px; }
-.c-id { width: 20%; }
-.c-who { width: 14%; }
-.c-no { width: 14%; }
-.c-range { width: 13%; }
-.c-amt { width: 12%; }
-.c-st { width: 9%; }
-.row { cursor: pointer; }
-.row:hover td { background: var(--surface-2); }
-.right { text-align: right; }
-.warn { color: var(--amber); font-weight: 600; }
-.over { color: var(--red); font-weight: 600; }
-.small { font-size: 12px; }
+.list-grid :deep(.warn) { color: var(--amber); font-weight: 600; }
+.list-grid :deep(.over) { color: var(--red); font-weight: 600; }
+.list-grid :deep(.small) { font-size: 12px; line-height: 16px; }
 </style>

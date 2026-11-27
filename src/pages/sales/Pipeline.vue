@@ -13,6 +13,7 @@ import { money, pct, dateTime, localToday } from '../../utils/format'
 import DealDrawer from '../../components/DealDrawer.vue'
 import { pickFilter, moneyBucket, MONEY_BUCKETS, ageBucket, AGE_BUCKETS } from '../../utils/checkFilter'
 import MembersDialog from '../../components/MembersDialog.vue'
+import { useGridAutoSize } from '../../composables/useGridAutoSize'
 
 const route = useRoute()
 const router = useRouter()
@@ -109,7 +110,7 @@ const columnDefs = ref<ColDef<Deal>[]>([
   { field: 'dealNo', headerName: '商機編號', width: 160, pinned: 'left', cellClass: 'num', ...pickFilter<Deal>((d) => d.dealNo), cellRenderer: (p: { data?: Deal; value: string }) => (p.data && store.accessOf(p.data) === 'member' ? `${p.value} <span class="tag slate mini">協作</span>` : p.value) },
   { field: 'customer', headerName: '客戶', width: 150, ...pickFilter<Deal>((d) => d.customer) },
   { field: 'customerDept', headerName: '承辦人', width: 150, valueGetter: (p) => contactOf(p.data as Deal), ...pickFilter<Deal>((d) => contactOf(d)) },
-  { field: 'product', headerName: '需求摘要', flex: 1, minWidth: 220, ...pickFilter<Deal>((d) => d.product) },
+  { field: 'product', headerName: '需求摘要', width: 260, ...pickFilter<Deal>((d) => d.product) },
   { field: 'stage', headerName: '階段', width: 150, ...pickFilter<Deal>((d) => stageLabel(d), [...pipelineStages]), valueGetter: (p) => stageLabel(p.data as Deal), cellClass: (p) => `stage-${(p.data as Deal).stage}` },
   { field: 'prob', headerName: '機率', width: 80, ...pickFilter<Deal>((d) => { const v = moneyOf(d, d.prob); return v === null ? null : pct(v, 0) }, Array.from({ length: 21 }, (_, i) => `${i * 5}%`)), valueGetter: (p) => (p.data ? moneyOf(p.data, p.data.prob) : null), valueFormatter: (p) => (p.value === null ? '—' : pct(p.value, 0)), cellClass: 'num ag-right-aligned-cell' },
   { field: 'owner', headerName: '負責業務', width: 100, ...pickFilter<Deal>((d) => d.owner) },
@@ -127,6 +128,9 @@ const columnDefs = ref<ColDef<Deal>[]>([
 const defaultColDef: ColDef = { sortable: true, filter: false, resizable: true }
 const quick = ref('')
 const api = shallowRef<GridApi<Deal> | null>(null)
+/* 欄寬依內容與表頭自動調整（較寬時表格下方出現捲軸）；套用個人視圖時保留視圖存的寬度 */
+const activeView = ref<string>('')
+const { fit: fitColumns, onFirstData } = useGridAutoSize(api, activeView)
 
 function onReady(e: GridReadyEvent<Deal>) {
   api.value = e.api
@@ -151,6 +155,7 @@ function syncColVisible() {
 function toggleCol(colId: string, visible: boolean) {
   api.value?.setColumnsVisible([colId], visible)
   colVisible.value[colId] = visible
+  if (visible) fitColumns([colId])
 }
 const colLabels = computed(() => columnDefs.value.map((c) => ({ id: (c.colId ?? c.field) as string, label: c.headerName as string })))
 
@@ -164,7 +169,6 @@ interface SavedView {
 }
 const VIEW_KEY = `erp.pipeline.views.${store.currentUserId}`
 const views = ref<SavedView[]>(JSON.parse(localStorage.getItem(VIEW_KEY) ?? '[]'))
-const activeView = ref<string>('')
 
 async function saveView() {
   if (!api.value) return
@@ -198,6 +202,7 @@ function resetView() {
   quick.value = ''
   activeView.value = ''
   syncColVisible()
+  fitColumns()
 }
 
 /* 週會視圖 */
@@ -411,8 +416,10 @@ onMounted(() => {
           :animate-rows="true"
           row-selection="single"
           :suppress-cell-focus="true"
+          :suppress-column-virtualisation="true"
           style="height: 100%"
           @grid-ready="onReady"
+          @first-data-rendered="onFirstData"
           @row-clicked="onRowClicked"
         />
       </div>

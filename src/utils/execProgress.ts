@@ -201,7 +201,7 @@ export function canAccept(o: Order): { ok: boolean; reason: string } {
   const s = supplyProgress(o)
   const e = engProgress(o)
   const gaps: string[] = []
-  if (s.delivered !== null && s.delivered < 1) gaps.push(`採購 ${pctText(s.delivered)}`)
+  if (s.delivered !== null && s.delivered < 1) gaps.push(`出貨 ${pctText(s.delivered)}`)
   if (e && e.pct < 1) gaps.push(`工程 ${pctText(e.pct)}`)
   return gaps.length ? { ok: false, reason: `${gaps.join('、')}，還不能驗收` } : { ok: true, reason: '' }
 }
@@ -242,4 +242,62 @@ export function remainingToShip(o: Order): number {
   const s = supplyProgress(o)
   const shipped = shipments.filter((x) => x.orderId === o.id).flatMap((x) => x.lines).reduce((n, l) => n + l.qty, 0)
   return Math.max(0, s.lines.reduce((n, l) => n + l.stockNeed, 0) - shipped)
+}
+
+/*
+ * SO 階段列（2026-11-27 定案）：執行階段 接單 → 下單 → 進貨 → 入庫 → 出貨 → 到貨；財務階段 開票 → 收款。
+ * 到貨＝貨都到客戶（出貨 100%）且工程部署完成（沒有自有工程的只看出貨）。驗收在交付與授權頁簽操作，不在階段列。
+ * 列表與抽屜共用；detail 是滑過時展開的明細，一行一項。
+ */
+export interface Stage {
+  key: string
+  label: string
+  /** 0–1；null 表示這一段沒有百分比（接單、到貨） */
+  pct: number | null
+  done: boolean
+  detail: string[]
+}
+const pctLabel = (name: string, v: number) => `${name} ${pctText(v)}`
+export function execStages(o: Order): Stage[] {
+  const s = supplyProgress(o)
+  const e = engProgress(o)
+  const pos = posOf(o)
+  const out: Stage[] = []
+  const born = (o.log ?? []).filter((l) => l.text.includes('SO 成立')).sort((a, b) => a.at.localeCompare(b.at))[0]
+  out.push({ key: 'take', label: '接單', pct: null, done: true, detail: born ? [`SO 成立 ${born.at.slice(0, 10)}`, `${born.by}核准`] : [isGuarantee(o) ? '保證單' : 'SO 已成立'] })
+  if (s.ordered !== null) {
+    const po = pos.map((p) => `${p.poNo} ${p.status}`)
+    out.push({ key: 'order', label: pctLabel('下單', s.ordered), pct: s.ordered, done: s.ordered >= 1, detail: po.length ? po : ['尚未下單'] })
+    out.push({ key: 'recv', label: pctLabel('進貨', s.received ?? 0), pct: s.received, done: (s.received ?? 0) >= 1, detail: s.lines.map((l) => `${l.name} ${l.received}/${l.need}`) })
+    if (s.stocked !== null) out.push({ key: 'stock', label: pctLabel('入庫', s.stocked), pct: s.stocked, done: s.stocked >= 1, detail: [`公司倉 ${s.stockedQty}/${s.stockNeedQty}`] })
+    const sent = shipments.filter((x) => x.orderId === o.id)
+    const shipDetail = [
+      ...s.lines.filter((l) => l.delivered > 0).map((l) => `已到客戶：${l.name} ×${l.delivered}`),
+      ...sent.filter((x) => x.status === '已出貨').map((x) => `待簽收：${x.shipNo}`),
+    ]
+    out.push({ key: 'ship', label: `${pctLabel('出貨', s.delivered ?? 0)}${s.pendingSign ? `・待簽收 ${s.pendingSign}` : ''}`, pct: s.delivered, done: (s.delivered ?? 0) >= 1, detail: shipDetail.length ? shipDetail : ['還沒有出貨'] })
+  }
+  const goodsDone = s.delivered === null || s.delivered >= 1
+  const engDone = !e || e.pct >= 1
+  const arrive = goodsDone && engDone
+  out.push({
+    key: 'arrive',
+    label: arrive ? '到貨 ✓' : '到貨',
+    pct: null,
+    done: arrive,
+    detail: [
+      e ? '工程部署完成才算到貨' : '貨都到客戶就算到貨',
+      ...(e ? (e.tickets.length ? e.tickets.map((t) => `部署服務單 ${t.title}：${t.status}`) : ['尚未開部署服務單']) : []),
+      ...(goodsDone ? [] : ['還有貨沒到客戶']),
+    ],
+  })
+  return out
+}
+export function finStages(o: Order, tax: boolean): Stage[] {
+  const b = billingProgress(o, tax)
+  const money = (n: number) => Math.round(n).toLocaleString()
+  return [
+    { key: 'inv', label: pctLabel('開票', b.invoicedPct), pct: b.invoicedPct, done: b.count > 0 && b.toInvoice === 0, detail: [`${tax ? '含稅' : '未稅'}金額`, `已開票 ${money(b.invoiced)}（${b.invCount}/${b.count} 期）`, `未開票 ${money(b.uninvoiced)}`] },
+    { key: 'pay', label: pctLabel('收款', b.paidPct), pct: b.paidPct, done: b.count > 0 && b.paidCount === b.count, detail: [`已收款 ${money(b.paid)}（${b.paidCount}/${b.count} 期）`, `未收款 ${money(b.unpaid)}`] },
+  ]
 }

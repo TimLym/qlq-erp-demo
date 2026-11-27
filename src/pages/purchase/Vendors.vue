@@ -6,6 +6,10 @@ import { vendors, quotes, purchaseOrders, type Vendor } from '../../mock/data'
 import { useAppStore } from '../../stores/app'
 import { money } from '../../utils/format'
 import { evaluate } from '../../mock/routing'
+import ListGrid from '../../components/ListGrid.vue'
+import { countBucket, type ListCol } from '../../utils/listGrid'
+import { esc } from '../../utils/html'
+import { pickFilter } from '../../utils/checkFilter'
 
 const store = useAppStore()
 const q = ref('')
@@ -115,6 +119,24 @@ function sendApply() {
   openId.value = v.id
 }
 const statusTag: Record<string, string> = { 正式: 'olive', 非正式: 'amber', 停用: 'red' }
+
+/* 列表欄位（共用 ListGrid） */
+type Cell = { data?: Vendor }
+const totalBucket = (n: number) => (n === 0 ? '無' : n < 1_000_000 ? '100 萬以下' : n < 5_000_000 ? '100–500 萬' : '500 萬以上')
+const columns: ListCol<Vendor>[] = [
+  { colId: 'name', field: 'name', headerName: '供應商', pinned: 'left', getQuickFilterText: (p) => `${p.data.name} ${p.data.vendorNo} ${p.data.contact ?? ''}`, cellRenderer: (p: Cell) => (p.data ? `<b>${esc(p.data.name)}</b><div class="sub">${esc(p.data.vendorNo)}${p.data.contact ? ` · ${esc(p.data.contact)}` : ''}</div>` : '') },
+  { field: 'taxId', headerName: '統一編號', cellRenderer: (p: Cell) => `<span class="num">${esc(p.data?.taxId)}</span>` },
+  { field: 'products', headerName: '產品線', valueFormatter: (p) => p.value ?? '—' },
+  { field: 'terms', headerName: '付款條件' },
+  { colId: 'quotes', headerName: '報價單引用', type: 'rightAligned', valueGetter: (p) => (p.data ? quoteCount(p.data) : 0), ...pickFilter<Vendor>((r) => countBucket(quoteCount(r)), ['無', '1–2', '3–5', '6 以上']), cellRenderer: (p: Cell) => (p.data ? `<span class="num">${quoteCount(p.data) || '—'}</span>` : '') },
+  { colId: 'po', headerName: 'PO', type: 'rightAligned', valueGetter: (p) => (p.data ? poCount(p.data) : 0), ...pickFilter<Vendor>((r) => countBucket(poCount(r)), ['無', '1–2', '3–5', '6 以上']), cellRenderer: (p: Cell) => (p.data ? `<span class="num">${poCount(p.data) || '—'}</span>` : '') },
+  { colId: 'total', headerName: '累計採購', type: 'rightAligned', hide: !seesBank.value, valueGetter: (p) => (p.data && seesBank.value ? poTotal(p.data) : 0), ...pickFilter<Vendor>((r) => (seesBank.value ? totalBucket(poTotal(r)) : null), ['無', '100 萬以下', '100–500 萬', '500 萬以上']), cellRenderer: (p: Cell) => (!p.data ? '' : seesBank.value && poTotal(p.data) ? `<span class="amt">${money(poTotal(p.data))}</span>` : '—') },
+  { field: 'status', headerName: '狀態', filterBy: (r) => r.status, cellRenderer: (p: Cell) => (p.data ? `<span class="tag ${statusTag[p.data.status] ?? ''}">${esc(p.data.status)}</span>${p.data.pendingBank ? ' <span class="tag amber">銀行變更審核中</span>' : ''}` : '') },
+]
+function openRow(v: Vendor) {
+  openId.value = v.id
+  editing.value = false
+}
 </script>
 
 <template>
@@ -134,23 +156,7 @@ const statusTag: Record<string, string> = { 正式: 'olive', 非正式: 'amber',
       <button v-for="s in ['正式', '非正式', '停用'] as const" :key="s" type="button" class="chip" :class="{ on: status === s }" @click="status = s">{{ s }}<span class="count">{{ vendors.filter((v) => v.status === s).length }}</span></button>
     </div>
 
-    <section class="panel">
-      <table class="plain-table">
-        <thead><tr><th>供應商</th><th>統一編號</th><th>產品線</th><th>付款條件</th><th class="num">報價單引用</th><th class="num">PO</th><th v-if="seesBank" class="num">累計採購</th><th>狀態</th></tr></thead>
-        <tbody>
-          <tr v-for="v in list" :key="v.id" class="row" @click="openId = v.id; editing = false">
-            <td><b>{{ v.name }}</b><div class="muted small">{{ v.vendorNo }}{{ v.contact ? ` · ${v.contact}` : '' }}</div></td>
-            <td class="id">{{ v.taxId }}</td>
-            <td>{{ v.products ?? '—' }}</td>
-            <td>{{ v.terms }}</td>
-            <td class="num">{{ quoteCount(v) || '—' }}</td>
-            <td class="num">{{ poCount(v) || '—' }}</td>
-            <td v-if="seesBank" class="num">{{ poTotal(v) ? money(poTotal(v)) : '—' }}</td>
-            <td><span class="tag" :class="statusTag[v.status]">{{ v.status }}</span><span v-if="v.pendingBank" class="tag amber">銀行變更審核中</span></td>
-          </tr>
-        </tbody>
-      </table>
-    </section>
+    <ListGrid :rows="list" :columns="columns" storage-key="vendor-list" empty-text="沒有符合的供應商。" @row-click="openRow" />
 
     <el-drawer :model-value="!!current" size="720px" :with-header="false" destroy-on-close @update:model-value="(v: boolean) => { if (!v) openId = null }">
       <div v-if="current" class="drawer">
@@ -231,7 +237,6 @@ const statusTag: Record<string, string> = { 正式: 'olive', 非正式: 'amber',
 <style scoped>
 .actions { display: flex; gap: 8px; align-items: center; }
 .chips { display: flex; gap: 8px; margin-bottom: 12px; }
-.row { cursor: pointer; }
 .drawer { display: flex; flex-direction: column; height: 100%; }
 .head { display: flex; justify-content: space-between; gap: 16px; padding: 20px 24px 14px; border-bottom: 1px solid var(--line); }
 .eyebrow { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 13px; margin-bottom: 6px; }

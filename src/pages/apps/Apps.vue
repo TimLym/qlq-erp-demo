@@ -7,6 +7,9 @@ import { applications, type Application, type AppType, type Role } from '../../m
 import { useAppStore } from '../../stores/app'
 import { money, dateTime, localToday } from '../../utils/format'
 import { evaluate, type Facts } from '../../mock/routing'
+import ListGrid from '../../components/ListGrid.vue'
+import type { ListCol } from '../../utils/listGrid'
+import { esc } from '../../utils/html'
 
 const route = useRoute()
 const router = useRouter()
@@ -154,6 +157,20 @@ function submit() {
   ElMessage.success(c.noApproval ? `已預約 ${appNo}，已加入公務車行事曆` : `已送出 ${appNo}，路由：${route_.join(' → ')}`)
 }
 const statusTag: Record<string, string> = { 待簽核: 'amber', 已核准: 'olive', 已退回: 'red', 已預約: 'teal' }
+
+/* 列表欄位（共用 ListGrid）；換頁簽時重建表格 */
+type P = { data?: Application }
+const extra = (a: Application) => Object.entries(a.fields).filter(([k]) => k !== 'kind' && k !== 'amount').map(([, v]) => v).filter(Boolean).join(' · ')
+const AMT_BUCKETS = ['1,000 以下', '1,001–5,000', '5,001–20,000', '20,000 以上']
+const amtBucket = (v?: number) => (!v ? null : v <= 1_000 ? AMT_BUCKETS[0]! : v <= 5_000 ? AMT_BUCKETS[1]! : v <= 20_000 ? AMT_BUCKETS[2]! : AMT_BUCKETS[3]!)
+const columns: ListCol<Application>[] = [
+  { field: 'appNo', headerName: '單號', pinned: 'left', cellRenderer: (p: P) => `<span class="num">${esc(p.data?.appNo)}</span>` },
+  { field: 'title', headerName: '內容', cellRenderer: (p: P) => (p.data ? `${esc(p.data.title)}<div class="sub">${esc(extra(p.data))}</div>` : '') },
+  { field: 'applicant', headerName: '申請人' },
+  { field: 'at', headerName: '時間', filterBy: (a) => a.at.slice(0, 7), cellRenderer: (p: P) => `<span class="num">${p.data ? esc(dateTime(p.data.at)) : ''}</span>` },
+  { field: 'amount', headerName: '金額', type: 'rightAligned', filterBy: (a) => amtBucket(a.amount), cellRenderer: (p: P) => `<span class="amt">${p.data?.amount ? money(p.data.amount) : '—'}</span>` },
+  { field: 'status', headerName: '狀態', cellRenderer: (p: P) => (p.data ? `<span class="tag ${statusTag[p.data.status] ?? ''}">${esc(p.data.status)}</span>` : '') },
+]
 </script>
 
 <template>
@@ -168,23 +185,7 @@ const statusTag: Record<string, string> = { 待簽核: 'amber', 已核准: 'oliv
     <el-tabs v-model="tab" class="tabs">
       <el-tab-pane v-for="c in CONF" :key="c.slug" :label="c.type" :name="c.slug" />
     </el-tabs>
-    <section class="panel">
-      <table class="plain-table fixed">
-        <colgroup><col class="c-no" /><col /><col class="c-who" /><col class="c-at" /><col class="c-amt" /><col class="c-st" /></colgroup>
-        <thead><tr><th>單號</th><th>內容</th><th>申請人</th><th>時間</th><th class="num">金額</th><th>狀態</th></tr></thead>
-        <tbody>
-          <tr v-for="a in mine" :key="a.id">
-            <td class="id">{{ a.appNo }}</td>
-            <td>{{ a.title }}<div class="muted small">{{ Object.entries(a.fields).filter(([k]) => k !== 'kind' && k !== 'amount').map(([, v]) => v).filter(Boolean).join(' · ') }}</div></td>
-            <td>{{ a.applicant }}</td>
-            <td class="id">{{ dateTime(a.at) }}</td>
-            <td class="num">{{ a.amount ? money(a.amount) : '—' }}</td>
-            <td><span class="tag" :class="statusTag[a.status]">{{ a.status }}</span></td>
-          </tr>
-          <tr v-if="!mine.length"><td colspan="6" class="muted">還沒有{{ conf.noApproval ? '預約' : '申請' }}</td></tr>
-        </tbody>
-      </table>
-    </section>
+    <ListGrid :clickable="false" :key="tab" :rows="mine" :columns="columns" storage-key="apps" :empty-text="`還沒有${conf.noApproval ? '預約' : '申請'}`" class="apps-grid" />
 
     <el-dialog v-model="creating" :title="dialogConf.noApproval ? '新增預約' : '新增申請'" width="640px">
       <el-form label-position="top">
@@ -215,12 +216,6 @@ const statusTag: Record<string, string> = { 待簽核: 'amber', 已核准: 'oliv
 </template>
 
 <style scoped>
-.fixed { table-layout: fixed; }
-.c-no { width: 14%; }
-.c-who { width: 10%; }
-.c-at { width: 16%; }
-.c-amt { width: 11%; }
-.c-st { width: 9%; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
 .grid2 .full { grid-column: 1 / -1; }
 .files { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }

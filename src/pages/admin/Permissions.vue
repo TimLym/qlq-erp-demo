@@ -6,6 +6,9 @@ import { ALL_ROLES, pageDefs, permMatrix, permLog, permLabel, isLocked, PERM_LEV
 import type { Role } from '../../mock/data'
 import { useAppStore } from '../../stores/app'
 import { dateTime } from '../../utils/format'
+import ListGrid from '../../components/ListGrid.vue'
+import type { ListCol } from '../../utils/listGrid'
+import { esc } from '../../utils/html'
 
 /*
  * 角色與權限：角色 × 頁面一張表，每格無／檢視／操作。執行長、系統管理員可改，按儲存即生效並留異動紀錄。
@@ -92,6 +95,17 @@ function discard() {
 const isFeature = (path: string) => path.startsWith(FEATURE_PREFIX)
 const pageLabel = (path: string) => (isFeature(path) ? `功能：${featureDefs.find((f) => FEATURE_PREFIX + f.key === path)?.label ?? path}` : (pageDefs.find((p) => p.path === path)?.label ?? path))
 const changeText = (x: { path: string; from: PermLevel; to: PermLevel }) => (isFeature(x.path) ? `${x.from === 'none' ? '無' : '有'} → ${x.to === 'none' ? '無' : '有'}` : `${permLabel[x.from]} → ${permLabel[x.to]}`)
+
+/* 異動紀錄（共用 ListGrid） */
+type LogRow = (typeof permLog)[number]
+const logRows = computed(() => [...permLog])
+const logColumns: ListCol<LogRow>[] = [
+  { field: 'at', headerName: '時間', filterBy: (r) => r.at.slice(0, 10), cellRenderer: (p: { data?: LogRow }) => (p.data ? `<span class="num">${esc(dateTime(p.data.at))}</span>` : '') },
+  { field: 'by', headerName: '修改人' },
+  { field: 'role', headerName: '角色' },
+  { colId: 'page', headerName: '頁面', valueGetter: (p) => (p.data ? pageLabel(p.data.path) : ''), filterBy: (r) => pageLabel(r.path), cellRenderer: (p: { data?: LogRow }) => (p.data ? esc(pageLabel(p.data.path)) : '') },
+  { colId: 'change', headerName: '變更', valueGetter: (p) => (p.data ? changeText(p.data) : ''), filterBy: (r) => changeText(r), cellRenderer: (p: { data?: LogRow }) => (p.data ? esc(changeText(p.data)) : '') },
+]
 </script>
 
 <template>
@@ -174,18 +188,7 @@ const changeText = (x: { path: string; from: PermLevel; to: PermLevel }) => (isF
     </section>
     <section class="panel log">
       <div class="panel-head"><h2>異動紀錄</h2></div>
-      <table v-if="permLog.length" class="plain-table">
-        <thead><tr><th>時間</th><th>修改人</th><th>角色</th><th>頁面</th><th>變更</th></tr></thead>
-        <tbody>
-          <tr v-for="(x, i) in permLog" :key="i">
-            <td class="id">{{ dateTime(x.at) }}</td>
-            <td>{{ x.by }}</td>
-            <td>{{ x.role }}</td>
-            <td>{{ pageLabel(x.path) }}</td>
-            <td>{{ changeText(x) }}</td>
-          </tr>
-        </tbody>
-      </table>
+      <ListGrid :clickable="false" v-if="permLog.length" :rows="logRows" :columns="logColumns" storage-key="perm-log" empty-text="還沒有異動。" />
       <p v-else class="muted small empty">還沒有異動。</p>
     </section>
   </div>

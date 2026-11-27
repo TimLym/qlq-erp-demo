@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Paperclip } from '@element-plus/icons-vue'
 import { applications, vendors, type Attachment, type AttachmentType } from '../mock/data'
 import { useAppStore } from '../stores/app'
 import { dateTime } from '../utils/format'
+import ListGrid from './ListGrid.vue'
+import type { ListCol } from '../utils/listGrid'
+import { esc } from '../utils/html'
 
 /*
  * 附件總覽（簽核中心的頁簽）：所有簽核類型的附件統一查詢，只查不傳。
@@ -33,6 +35,19 @@ const rows = computed(() => {
 const countOf = (t: AttachmentType) => attachments.value.filter((a) => a.type === t && !a.voided).length
 
 const typeTag: Record<AttachmentType, string> = { 客戶回簽: 'teal', 廠商報價單: 'slate', 廠商簽回: 'olive', 出貨簽收: 'teal', 驗收單: 'olive', '報價單 PDF': 'slate', 行政申請: 'amber', 供應商文件: 'olive', 其他: 'slate' }
+
+/* 迴紋針圖示（同 Element Plus Paperclip） */
+const CLIP = '<svg class="clip" viewBox="0 0 1024 1024" width="1em" height="1em" aria-hidden="true"><path fill="currentColor" d="M602.496 240.448A192 192 0 1 1 874.048 512l-316.8 316.8A256 256 0 0 1 195.2 466.752L602.496 59.456l45.248 45.248L240.448 512A192 192 0 0 0 512 783.552l316.8-316.8a128 128 0 1 0-181.056-181.056L353.6 579.904a32 32 0 1 0 45.248 45.248l294.144-294.144 45.312 45.248L444.096 670.4a96 96 0 1 1-135.744-135.744z"/></svg>'
+const sizeText = (kb: number) => (kb >= 1024 ? (kb / 1024).toFixed(1) + ' MB' : kb + ' KB')
+const columns: ListCol<Attachment>[] = [
+  { field: 'type', headerName: '類型', cellRenderer: (p: { data?: Attachment }) => (p.data ? `<span class="tag ${typeTag[p.data.type] ?? ''}">${esc(p.data.type)}</span>` : '') },
+  { field: 'refNo', headerName: '單號', cellRenderer: (p: { data?: Attachment }) => `<span class="num">${esc(p.data?.refNo)}</span>` },
+  { field: 'party', headerName: '客戶 / 廠商' },
+  { field: 'fileName', headerName: '檔名', cellRenderer: (p: { data?: Attachment }) => (p.data ? `<span class="file">${CLIP}${esc(p.data.fileName)}</span>` : '') },
+  { field: 'uploader', headerName: '上傳者' },
+  { field: 'at', headerName: '時間', filterBy: (a) => (a.at ? a.at.slice(0, 7) : null), cellRenderer: (p: { data?: Attachment }) => `<span class="num">${p.data?.at ? esc(dateTime(p.data.at)) : ''}</span>` },
+  { field: 'sizeKb', headerName: '大小', type: 'rightAligned', filterBy: (a) => (a.sizeKb >= 1024 ? '1 MB 以上' : '1 MB 以下'), cellRenderer: (p: { data?: Attachment }) => `<span class="num">${p.data ? sizeText(p.data.sizeKb) : ''}</span>` },
+]
 </script>
 
 <template>
@@ -43,25 +58,7 @@ const typeTag: Record<AttachmentType, string> = { 客戶回簽: 'teal', 廠商�
     <el-input v-model="q" placeholder="單號、客戶或廠商、檔名" clearable class="q" />
   </div>
 
-  <section class="panel">
-    <table class="plain-table">
-      <thead>
-        <tr><th>類型</th><th>單號</th><th>客戶 / 廠商</th><th>檔名</th><th>上傳者</th><th>時間</th><th class="num">大小</th></tr>
-      </thead>
-      <tbody>
-        <tr v-for="a in rows" :key="a.id">
-          <td><span class="tag" :class="typeTag[a.type]">{{ a.type }}</span></td>
-          <td class="id">{{ a.refNo }}</td>
-          <td>{{ a.party }}</td>
-          <td><span class="file"><el-icon><Paperclip /></el-icon>{{ a.fileName }}</span></td>
-          <td>{{ a.uploader }}</td>
-          <td class="id">{{ dateTime(a.at) }}</td>
-          <td class="num">{{ a.sizeKb >= 1024 ? (a.sizeKb / 1024).toFixed(1) + ' MB' : a.sizeKb + ' KB' }}</td>
-        </tr>
-        <tr v-if="!rows.length"><td colspan="7" class="empty">沒有符合條件的附件。</td></tr>
-      </tbody>
-    </table>
-  </section>
+  <ListGrid :clickable="false" class="att-grid" :rows="rows" :columns="columns" storage-key="approvals-files" empty-text="沒有符合條件的附件。" />
 </template>
 
 <style scoped>
@@ -83,18 +80,14 @@ const typeTag: Record<AttachmentType, string> = { 客戶回簽: 'teal', 廠商�
   width: 260px;
 }
 
-.file {
+.att-grid :deep(.file) {
   display: inline-flex;
+  flex-direction: row;
   align-items: center;
   gap: 4px;
   color: var(--teal);
   margin-right: 6px;
 }
 
-.empty {
-  text-align: center;
-  color: var(--muted);
-  padding: 28px;
-}
 
 </style>

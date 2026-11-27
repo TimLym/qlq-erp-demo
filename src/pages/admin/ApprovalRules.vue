@@ -15,6 +15,10 @@ import {
 import RouteNodeCard from '../../components/RouteNodeCard.vue'
 import ApprovalRoute from '../../components/ApprovalRoute.vue'
 import { pct, localToday } from '../../utils/format'
+import ListGrid from '../../components/ListGrid.vue'
+import type { ListCol } from '../../utils/listGrid'
+import { CheckFilter, type CheckFilterParams } from '../../utils/checkFilter'
+import { esc } from '../../utils/html'
 
 const store = useAppStore()
 const canEdit = computed(() => ['執行長', '財務主管', '系統管理員'].includes(store.role) && store.can('/admin/approval-rules', 'edit'))
@@ -30,6 +34,32 @@ const thresholdPct = computed({
 })
 
 const groupTag: Record<string, string> = { 業務: 'teal', 採購: 'slate', 財務: 'amber', 行政: 'olive' }
+
+/* 頁尾兩張表（共用 ListGrid） */
+type DocTypeRow = (typeof docTypes)[number]
+type HistoryRow = (typeof routingHistory)[number]
+const docTypeColumns: ListCol<DocTypeRow>[] = [
+  { field: 'label', headerName: '單據' },
+  { field: 'group', headerName: '分組', cellRenderer: (p: { data?: DocTypeRow }) => (p.data ? `<span class="tag ${groupTag[p.data.group] ?? ''}">${esc(p.data.group)}</span>` : '') },
+  {
+    colId: 'facts', headerName: '判斷因子', sortable: false,
+    /* 一張單有多個因子：勾哪個因子就列出含有它的單據 */
+    filter: CheckFilter,
+    filterParams: {
+      options: () => [...new Set(docTypes.flatMap((d) => d.facts.map((f) => f.label)))],
+      match: (r: DocTypeRow, o: string) => r.facts.some((f) => f.label === o),
+    } satisfies CheckFilterParams<DocTypeRow>,
+    cellRenderer: (p: { data?: DocTypeRow }) => (p.data ? `<span class="facts">${p.data.facts.map((f) => `<span class="fact">${esc(f.label)}<i>${esc(f.kind)}</i></span>`).join('')}</span>` : ''),
+  },
+  { field: 'source', headerName: '送審來源', cellRenderer: (p: { data?: DocTypeRow }) => `<span class="muted">${esc(p.data?.source)}</span>` },
+]
+const historyRows = computed(() => [...routingHistory])
+const historyColumns: ListCol<HistoryRow>[] = [
+  { field: 'version', headerName: '版本', filterBy: (r) => `v${r.version}`, cellRenderer: (p: { data?: HistoryRow }) => `<span class="num">v${esc(p.data?.version)}</span>` },
+  { field: 'at', headerName: '日期', filterBy: (r) => r.at.slice(0, 7), cellRenderer: (p: { data?: HistoryRow }) => `<span class="num">${esc(p.data?.at)}</span>` },
+  { field: 'by', headerName: '異動人' },
+  { field: 'summary', headerName: '內容', cellRenderer: (p: { data?: HistoryRow }) => esc(p.data?.summary) },
+]
 const current = ref('上單')
 const simOpen = ref(true)
 async function toggleSim() {
@@ -447,32 +477,12 @@ function discard() {
 
     <section class="panel full">
         <div class="panel-head"><h2>單據類型註冊表</h2></div>
-        <table class="plain-table">
-          <thead><tr><th>單據</th><th>分組</th><th>判斷因子</th><th>送審來源</th></tr></thead>
-          <tbody>
-            <tr v-for="d in docTypes" :key="d.key">
-              <td>{{ d.label }}</td>
-              <td><span class="tag" :class="groupTag[d.group]">{{ d.group }}</span></td>
-              <td><span v-for="f in d.facts" :key="f.key" class="fact">{{ f.label }}<i>{{ f.kind }}</i></span></td>
-              <td class="muted">{{ d.source }}</td>
-            </tr>
-          </tbody>
-        </table>
+        <ListGrid :clickable="false" class="foot-grid" :rows="docTypes" :columns="docTypeColumns" storage-key="approval-doc-types" empty-text="沒有單據類型。" />
     </section>
 
     <section class="panel full">
       <div class="panel-head"><h2>版本歷程</h2></div>
-      <table class="plain-table">
-        <thead><tr><th>版本</th><th>日期</th><th>異動人</th><th>內容</th></tr></thead>
-        <tbody>
-          <tr v-for="h in routingHistory" :key="h.version">
-            <td class="num">v{{ h.version }}</td>
-            <td class="num">{{ h.at }}</td>
-            <td>{{ h.by }}</td>
-            <td>{{ h.summary }}</td>
-          </tr>
-        </tbody>
-      </table>
+      <ListGrid :clickable="false" :rows="historyRows" :columns="historyColumns" storage-key="approval-history" empty-text="還沒有版本歷程。" />
     </section>
 
     <el-dialog v-model="ndlg.open" width="460px" :title="`${ndlgRole} 誰來簽`" append-to-body>
@@ -578,6 +588,24 @@ function discard() {
   color: var(--muted);
   font-size: 13px;
   min-width: 72px;
+}
+
+.foot-grid :deep(.fact) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  font-size: 12px;
+  color: var(--ink);
+  margin-left: 4px;
+}
+
+.foot-grid :deep(.fact i) {
+  font-style: normal;
+  color: var(--muted);
+  font-size: 11px;
 }
 
 .fact {

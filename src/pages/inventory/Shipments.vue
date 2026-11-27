@@ -5,6 +5,9 @@ import { shipments, type Shipment } from '../../mock/data'
 import { useAppStore } from '../../stores/app'
 import ShipmentDetailDrawer from '../../components/ShipmentDetailDrawer.vue'
 import { useJump } from '../../composables/useJump'
+import ListGrid from '../../components/ListGrid.vue'
+import type { ListCol } from '../../utils/listGrid'
+import { esc } from '../../utils/html'
 
 /** 出貨單一覽：點列開明細抽屜；簽收從 SO 抽屜或簽核中心的等待簽收走 */
 const store = useAppStore()
@@ -28,6 +31,19 @@ onMounted(() => {
   detail.value = shipments.find((x) => x.shipNo === ship) ?? null
   router.replace({ query: {} })
 })
+
+/* 列表欄位（共用 ListGrid） */
+type Cell = { data?: Shipment }
+const itemsText = (s: Shipment) => s.lines.map((l) => `${l.name} × ${l.qty}`).join('、')
+const columns: ListCol<Shipment>[] = [
+  { field: 'shipNo', headerName: '單號', pinned: 'left', cellRenderer: (p: Cell) => `<span class="num">${esc(p.data?.shipNo)}</span>` },
+  { colId: 'customer', field: 'customer', headerName: '客戶 / SO', getQuickFilterText: (p) => `${p.data.customer} ${p.data.soNo}`, cellRenderer: (p: Cell) => (p.data ? `<b>${esc(p.data.customer)}</b><div class="sub">${canSo.value ? `<a class="link num" data-act="so">${esc(p.data.soNo)}</a>` : `<span class="num">${esc(p.data.soNo)}</span>`}</div>` : '') },
+  { colId: 'items', headerName: '品項', valueGetter: (p) => (p.data ? itemsText(p.data) : ''), filterBy: (r) => (r.lines.length === 1 ? r.lines[0]!.name : `${r.lines.length} 項`), cellRenderer: (p: Cell) => esc(p.data ? itemsText(p.data) : '') },
+  { field: 'at', headerName: '出貨日', filterBy: (r) => r.at.slice(0, 7), cellRenderer: (p: Cell) => `<span class="num">${esc(p.data?.at)}</span>` },
+]
+function onAction(act: string, row: Shipment) {
+  if (act === 'so') goSo(row.soNo)
+}
 </script>
 
 <template>
@@ -40,27 +56,8 @@ onMounted(() => {
         <el-input v-model="q" placeholder="單號、客戶、SO、品項" clearable style="width: 260px" />
       </div>
     </div>
-    <section class="panel">
-      <table class="plain-table">
-        <thead><tr><th>單號</th><th>客戶 / SO</th><th>品項</th><th>出貨日</th></tr></thead>
-        <tbody>
-          <tr v-for="s in list" :key="s.id" class="row" @click="detail = s">
-            <td class="id">{{ s.shipNo }}</td>
-            <td><b>{{ s.customer }}</b><div class="muted small"><a v-if="canSo" class="link" @click.stop="goSo(s.soNo)">{{ s.soNo }}</a><template v-else>{{ s.soNo }}</template></div></td>
-            <td>{{ s.lines.map((l) => `${l.name} × ${l.qty}`).join('、') }}</td>
-            <td class="id">{{ s.at }}</td>
-          </tr>
-          <tr v-if="!list.length"><td colspan="4" class="muted">沒有符合的出貨單</td></tr>
-        </tbody>
-      </table>
-    </section>
+    <ListGrid :rows="list" :columns="columns" storage-key="shipment-list" empty-text="沒有符合的出貨單" @row-click="(s: Shipment) => (detail = s)" @action="onAction" />
     <ShipmentDetailDrawer :shipment="detail" @close="detail = null" />
   </div>
 </template>
 
-<style scoped>
-.row { cursor: pointer; }
-.detail td { background: var(--surface); padding: 12px 18px; }
-.inner { font-size: 13px; }
-.small { font-size: 12px; }
-</style>
