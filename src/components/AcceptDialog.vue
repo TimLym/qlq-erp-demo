@@ -46,7 +46,7 @@ function submit() {
   <el-dialog v-model="open" :title="order ? `整案驗收｜${order.soNo}` : ''" width="560px" append-to-body>
     <template v-if="order">
       <dl class="kv">
-        <dt>採購（到客戶）</dt><dd :class="{ ok: supply?.delivered === null || supply?.delivered === 1 }">{{ supply?.delivered === null ? '沒有要交貨的項次' : pctText(supply?.delivered ?? 0) }}</dd>
+        <dt>出貨（到客戶）</dt><dd :class="{ ok: supply?.delivered === null || supply?.delivered === 1 }">{{ supply?.delivered === null ? '沒有要交貨的項次' : pctText(supply?.delivered ?? 0) }}</dd>
         <dt>工程</dt><dd :class="{ ok: !eng || eng.pct === 1 }">{{ eng ? pctText(eng.pct) : '沒有工程' }}</dd>
       </dl>
       <p v-if="!check.ok" class="problem">{{ check.reason }}</p>
