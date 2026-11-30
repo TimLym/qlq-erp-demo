@@ -150,7 +150,7 @@ export function checkExtra(m, issues) {
     if (po.lines.length && amt !== po.amount) issues.push(`${tag} 金額 ${po.amount} ≠ 項次合計 ${amt}`)
     if (po.status === '已到貨') {
       if (!po.receivedAt) issues.push(`${tag} 已到貨但沒有到貨日`)
-      for (const l of po.lines) if ((l.received ?? 0) < l.qty) issues.push(`${tag} 已到貨但項次「${l.extName}」只到 ${l.received ?? 0}/${l.qty}`)
+      for (const l of po.lines) { const got = l.route === '直送' ? (l.delivered ?? 0) : (l.received ?? 0); if (got < l.qty) issues.push(`${tag} 已到貨但項次「${l.extName}」只到 ${got}/${l.qty}`) }
     }
     if (po.status === '待核准' && !approvals.some((a) => a.type === 'PO' && a.refNo === po.poNo && a.status === '待簽核')) issues.push(`${tag} 待核准但沒有送審中的 PO 簽核單`)
     if (po.status !== '待核准' && approvals.some((a) => a.type === 'PO' && a.refNo === po.poNo && a.status === '待簽核')) issues.push(`${tag} 已核准卻還有送審中的簽核單`)
@@ -268,6 +268,37 @@ export function checkExtra(m, issues) {
     if (c.status !== '草稿' && (!c.activatedAt || !c.file || !(c.amount > 0))) issues.push(`${t} ${c.status}，但缺啟用時間、附件或金額`)
     if (c.status === '已終止' && (!c.terminateReason || !c.terminatedAt)) issues.push(`${t} 已終止但缺原因或終止時間`)
     if (c.status === '草稿' && (c.activatedAt || c.terminatedAt)) issues.push(`${t} 草稿不該有啟用／終止時間`)
+  }
+
+  /* ---------- PO 狀態 ↔ 項次到貨（公司倉看 received、直送看 delivered） ---------- */
+  for (const po of purchaseOrders) {
+    if (!po.lines?.length) continue
+    const t = `PO ${po.poNo}`
+    const done = po.lines.every((l) => (l.route === '直送' ? (l.delivered ?? 0) >= l.qty : (l.received ?? 0) >= l.qty))
+    if (done && po.status !== '已到貨') issues.push(`${t} 項次都到齊（含直送送達），但狀態是 ${po.status}`)
+  }
+
+  /* ---------- 「收款到帳」通知：通知裡的客戶要真的有已收款的期數 ---------- */
+  for (const n of notifications.filter((x) => x.kind === '收款到帳')) {
+    const cust = [...new Set(orders.map((o) => o.customer))].find((c) => n.text.includes(c))
+    if (cust && !orders.some((o) => o.customer === cust && o.milestones.some((m) => m.status === '已收款'))) issues.push(`通知 ${n.id}「${n.text.slice(0, 24)}」說已到帳，但 ${cust} 沒有已收款的期數`)
+  }
+
+  /* ---------- 流程紀錄的收款、發票 ↔ 請款期數；發票號碼不重複 ---------- */
+  const invSeen = new Map()
+  for (const o of orders) {
+    const t = `訂單 ${o.soNo}（${o.customer}）`
+    o.milestones.forEach((m, i) => {
+      /* 收款紀錄：寫「收款 金額」或「已到帳」的財務紀錄；「通知收款」「改收款日」不算 */
+      const paidLog = (o.log ?? []).some((l) => l.track === '財務' && l.text.includes(`第 ${i + 1} 期`) && /收款 [\d,]+|已到帳/.test(l.text) && !/通知|取消|失敗/.test(l.text))
+      if (paidLog && m.status !== '已收款') issues.push(`${t} 流程紀錄寫第 ${i + 1} 期已收款，但期數狀態是 ${m.status}`)
+      if (!paidLog && m.status === '已收款' && (o.log ?? []).length) issues.push(`${t} 第 ${i + 1} 期已收款，但流程紀錄沒有收款這一筆`)
+      if (m.status === '已收款' && !m.paidAt) issues.push(`${t} 第 ${i + 1} 期已收款但沒有收款日`)
+      if (m.invoiceNo) {
+        if (invSeen.has(m.invoiceNo)) issues.push(`${t} 第 ${i + 1} 期發票 ${m.invoiceNo} 和 ${invSeen.get(m.invoiceNo)} 重複`)
+        else invSeen.set(m.invoiceNo, `${o.soNo} 第 ${i + 1} 期`)
+      }
+    })
   }
 
 }

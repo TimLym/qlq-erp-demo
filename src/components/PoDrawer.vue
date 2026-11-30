@@ -83,7 +83,7 @@ const path = computed<PathNode[]>(() => {
           <ul class="steps">
             <li :class="{ ok: po.status !== '待核准' }"><b>財務核准</b><span class="muted">{{ po.status === '待核准' ? '簽核中' : '已核准' }}</span></li>
             <li :class="{ ok: po.signbackFile }"><b>原廠簽回</b><span class="muted">{{ po.signbackFile ?? '未上傳' }}</span></li>
-            <li :class="{ ok: po.status === '已到貨' }"><b>到貨入庫</b><span class="muted">{{ po.status === '已到貨' ? po.receivedAt : po.receivedAt ? `部分到貨 ${po.receivedAt}` : '未到貨' }}</span></li>
+            <li :class="{ ok: po.status === '已到貨' }"><b>{{ po.lines.length && po.lines.every((l) => l.route === '直送') ? '送達客戶' : '到貨入庫' }}</b><span class="muted">{{ po.status === '已到貨' ? po.receivedAt : po.receivedAt ? `部分到貨 ${po.receivedAt}` : '未到貨' }}</span></li>
           </ul>
         </section>
         <section class="block">
@@ -99,7 +99,11 @@ const path = computed<PathNode[]>(() => {
                 <td v-if="!isSales" class="num">{{ money(l.unitCost) }}</td>
                 <td v-if="!isSales" class="num">{{ money(l.qty * l.unitCost) }}</td>
                 <td class="small">
-                  <template v-if="l.received"><b>{{ l.received }}/{{ l.qty }}</b><div v-for="(a, i) in l.allocations" :key="i" class="muted"><template v-if="a.target.startsWith('SO-')">{{ a.qty }} → <a class="link" @click="goRef(a.target)">{{ a.target }}</a></template><template v-else>{{ a.qty }} → {{ a.target }}</template></div></template>
+                  <template v-if="l.route === '直送'">
+                    <template v-if="(l.delivered ?? 0) > 0"><b>{{ l.delivered }}/{{ l.qty }}</b><div class="muted">直送客戶 {{ l.deliveredAt }}<template v-if="l.deliveryProof">　{{ l.deliveryProof }}</template></div></template>
+                    <span v-else class="muted">未送達</span>
+                  </template>
+                  <template v-else-if="l.received"><b>{{ l.received }}/{{ l.qty }}</b><div v-for="(a, i) in l.allocations" :key="i" class="muted"><template v-if="a.target.startsWith('SO-')">{{ a.qty }} → <a class="link" @click="goRef(a.target)">{{ a.target }}</a></template><template v-else>{{ a.qty }} → {{ a.target }}</template></div></template>
                   <span v-else class="muted">未到貨</span>
                 </td>
               </tr>

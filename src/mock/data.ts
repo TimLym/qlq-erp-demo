@@ -891,7 +891,6 @@ export const orders: Order[] = reactive([
     owner: '陳冠宇', amount: 1_080_000, cost: 912_000, actualCost: 960_000, quoteId: 'q10-1',
     milestones: [{ label: '到貨後 50%', amount: 540_000, status: '已開票', planInvoiceAt: '2026-08-20', planPayAt: '2026-09-20', requestedAt: '2026-08-20', invoiceNo: 'AB-10234567', invoicedAt: '2026-08-22' }, { label: '驗收後 50%', amount: 540_000, status: '待請款', planInvoiceAt: '2026-09-30', planPayAt: '2026-10-30' }],
     log: [
-      { at: '2026-09-25T15:00:00+08:00', by: '蔡宗翰', track: '財務', text: '第 1 期「到貨後 50%」收款 540,000' },
       { at: '2026-09-25T10:00:00+08:00', by: '黃彥霖', track: '執行', text: '出貨單 S-2026-0925-001 建立（UTP 授權）' },
       { at: '2026-09-08T16:20:00+08:00', by: '陳冠宇', track: '執行', text: '出貨單 S-2026-0905-001 客戶簽收（紙本掃描上傳）' },
       { at: '2026-09-05T14:30:00+08:00', by: '黃彥霖', track: '執行', text: '出貨單 S-2026-0905-001 建立' },
@@ -921,10 +920,10 @@ export const orders: Order[] = reactive([
   {
     id: 'o9', soNo: 'SO-2025-1201-005', dealId: 'd15', dealNo: 'D-2025-1105-002', customer: '北辰物流', product: 'CrowdStrike Falcon Insight 150 端點 1 年',
     owner: '陳冠宇', amount: 330_000, cost: 285_000, actualCost: 285_000, quoteId: 'q15-1', engClosedAt: '2025-12-15', acceptedAt: '2025-12-15', acceptFile: '北辰-驗收單.pdf', acceptedBy: '陳冠宇',
-    milestones: [{ label: '一次請款', amount: 330_000, status: '已收款', planInvoiceAt: '2025-12-16', planPayAt: '2026-01-15', requestedAt: '2025-12-16', invoiceNo: 'AB-10234567', invoicedAt: '2025-12-17', paidAt: '2026-01-14' }],
+    milestones: [{ label: '一次請款', amount: 330_000, status: '已收款', planInvoiceAt: '2025-12-16', planPayAt: '2026-01-15', requestedAt: '2025-12-16', invoiceNo: 'AB-08812345', invoicedAt: '2025-12-17', paidAt: '2026-01-14' }],
     log: [
       { at: '2026-01-14T14:00:00+08:00', by: '蔡宗翰', track: '財務', text: '第 1 期「一次請款」收款 330,000，訂單結案' },
-      { at: '2025-12-17T10:00:00+08:00', by: '蔡宗翰', track: '財務', text: '第 1 期「一次請款」開立發票 AB-10234567' },
+      { at: '2025-12-17T10:00:00+08:00', by: '蔡宗翰', track: '財務', text: '第 1 期「一次請款」開立發票 AB-08812345' },
       { at: '2025-12-16T15:10:00+08:00', by: '陳冠宇', track: '財務', text: '第 1 期「一次請款」申請請款' },
       { at: '2025-12-15T11:30:00+08:00', by: '陳冠宇', track: '執行', text: '整案驗收（附客戶驗收單 北辰-驗收單.pdf）' },
       { at: '2025-12-15T11:20:00+08:00', by: '陳冠宇', track: '執行', text: '出貨單 S-2025-1210-001 客戶簽收（紙本掃描上傳）' },
@@ -1165,7 +1164,7 @@ export interface Notification {
 export const notifications: Notification[] = [
   { id: 'n1', kind: '下單完成', text: '採購已向原廠台灣總代理 A 下單：台灣聯合租賃 Sophos XGS 續約（PO 2026-10-01-003）', at: '2026-10-07T16:40:00+08:00', read: false, forRoles: ['業務', '業務主管'] },
   { id: 'n2', kind: '提及', text: '黃彥霖在崇光醫療案回覆了你的提及：通路商 B 單價 39,500', at: '2026-10-06T10:12:00+08:00', read: false, forRoles: ['業務'] },
-  { id: 'n3', kind: '收款到帳', text: '國昌建設第一期款 540,000 已到帳，請款里程碑更新', at: '2026-10-03T11:20:00+08:00', read: true, forRoles: ['業務', '業務主管', '會計', '財務主管'] },
+  { id: 'n3', kind: '收款到帳', text: '立德大學一次請款 480,000 已到帳，請款里程碑更新', at: '2026-06-30T14:05:00+08:00', read: true, forRoles: ['業務', '業務主管', '會計', '財務主管'] },
   { id: 'n4', kind: '退回', text: '林雅婷退回新光工程顧問上單：毛利 3.9% 低於門檻', at: '2026-09-20T16:40:00+08:00', read: true, forRoles: ['業務'] },
   { id: 'n5', kind: '系統', text: '過渡期同步完成：拉取現行 ERP 42 筆，對照失敗 2 筆待確認', at: '2026-10-08T06:00:00+08:00', read: false, forRoles: ['系統管理員', '業務主管'] },
   { id: 'n6', kind: '核准', text: '蔡宗翰核准供應商建檔：雲端資安服務 C，進入採購關卡', at: '2026-10-03T09:10:00+08:00', read: true, forRoles: ['業務', '採購'] },
@@ -1232,7 +1231,7 @@ export const purchaseOrders: PurchaseOrder[] = reactive([
   },
   {
     id: 'po2', poNo: '2026-10-01-003', vendor: '原廠台灣總代理 A', soNo: 'SO-2026-0929-012', customer: '台灣聯合租賃', dealId: 'd7', orderId: 'o1',
-    amount: 548_000, terms: 'T/T 30 天', status: '已下單', createdAt: '2026-10-01', expectedAt: '2026-10-24', signbackFile: 'A-PO-2026-10-01-003-簽回.pdf',
+    amount: 548_000, terms: 'T/T 30 天', status: '已到貨', createdAt: '2026-10-01', expectedAt: '2026-10-24', receivedAt: '2026-10-06', signbackFile: 'A-PO-2026-10-01-003-簽回.pdf',
     lines: [{ no: 1, extName: 'Sophos XGS 2100 續約授權 2 年', intSku: 'SPH-XGS2100-RNW-24', vendorSku: 'XGS2100-RNW-24', qty: 1, unitCost: 548_000, route: '直送', delivered: 1, deliveredAt: '2026-10-06', deliveryProof: '原廠授權開通信.pdf', deliveries: [{ qty: 1, at: '2026-10-06', proof: '原廠授權開通信.pdf' }] }],
   },
   {
@@ -1490,6 +1489,7 @@ export const attachments: Attachment[] = [
   { id: 'f27', type: '驗收單', refNo: 'SO-2025-1201-005', party: '北辰物流', fileName: '北辰-驗收單.pdf', uploader: '陳冠宇', at: '2025-12-15T14:05:00+08:00', sizeKb: 590, scan: '通過', hash: 'd803…1c6e' },
   { id: 'f28', type: '客戶回簽', refNo: 'D-2025-1105-002', party: '北辰物流', fileName: '北辰物流-回簽-v1.pdf', uploader: '陳冠宇', at: '2025-11-21T10:00:00+08:00', sizeKb: 420, scan: '通過', hash: '9a17…e352' },
   { id: 'f29', type: '廠商報價單', refNo: 'D-2025-1105-002 v1', party: '通路商 D', fileName: 'D-Quote-20251118.pdf', uploader: '陳冠宇', at: '2025-11-18T16:00:00+08:00', sizeKb: 210, scan: '通過', hash: '41c0…b9d8' },
+  { id: 'f30', type: '其他', refNo: '2026-10-01-003', party: '原廠台灣總代理 A', fileName: '原廠授權開通信.pdf', uploader: '劉欣怡', at: '2026-10-06T11:00:00+08:00', sizeKb: 180, scan: '通過', hash: '7c21…a4f0' },
   { id: 'f9', type: '其他', refNo: 'D-2026-0928-002', party: '立德大學', fileName: 'EDR-POC-計畫書.docx', uploader: '陳冠宇', at: '2026-10-07T18:05:00+08:00', sizeKb: 310, scan: '通過', hash: '0b6e…3a9c' },
   { id: 'f11', type: '客戶回簽', refNo: 'D-2026-0922-001', party: '北辰物流', fileName: '北辰物流-回簽-v1.pdf', uploader: '陳冠宇', at: '2026-09-26T16:40:00+08:00', sizeKb: 1180, scan: '通過', hash: '7a2e…c0b1' },
   { id: 'f12', type: '客戶回簽', refNo: 'D-2026-0620-002', party: '國昌建設', fileName: '國昌建設-回簽-v1.pdf', uploader: '陳冠宇', at: '2026-07-09T15:20:00+08:00', sizeKb: 1260, scan: '通過', hash: '2c9d…41f8' },
