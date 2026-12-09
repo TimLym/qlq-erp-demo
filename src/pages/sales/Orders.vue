@@ -13,7 +13,6 @@ import { supplyProgress, canAccept, billingProgress, execStages } from '../../ut
 import SoDrawer from '../../components/SoDrawer.vue'
 import BillingRequestDialog from '../../components/BillingRequestDialog.vue'
 import CollectNoticeDialog from '../../components/CollectNoticeDialog.vue'
-import AcceptDialog from '../../components/AcceptDialog.vue'
 import { useJump } from '../../composables/useJump'
 import { useGridAutoSize } from '../../composables/useGridAutoSize'
 import { CheckFilter, pickFilter, moneyBucket, MONEY_BUCKETS, marginBucket, MARGIN_BUCKETS, pctBucket, PCT_BUCKETS } from '../../utils/checkFilter'
@@ -22,7 +21,7 @@ import { CheckFilter, pickFilter, moneyBucket, MONEY_BUCKETS, marginBucket, MARG
  * 訂單列表（2026-11-17 規劃_訂單執行進度.md）：AG Grid，欄位可自訂、可存個人視圖。
  * 執行進度＝和 SO 抽屜同一套階段（接單、下單、進貨、入庫、出貨、到貨），滑過看明細；財務拆成待開票筆數、待收款筆數。
  * 欄位可各自固定在左、右或不固定（存在個人視圖）；最下面一列是篩選後的合計。
- * 篩選都在欄位標題（勾選式）；每列的動作按鈕給業務：開票（通知會計）、收款（通知會計催收）、驗收。
+ * 篩選都在欄位標題（勾選式）；每列的動作按鈕給業務：開票（通知會計）、收款（通知會計催收）。
  */
 const store = useAppStore()
 const route = useRoute()
@@ -168,9 +167,8 @@ function actRenderer(p: { data?: Order }) {
   if (!o || !canAct(o)) return ''
   const bill = o.milestones.some((m) => m.status === '待請款')
   const collect = o.milestones.some((m) => m.status === '已開票')
-  const acc = canAccept(o)
   const btn = (act: string, label: string, on: boolean, title = '') => `<button type="button" class="act-btn" data-act="${act}"${on ? '' : ' disabled'}${title ? ` title="${esc(title)}"` : ''}>${label}</button>`
-  return `<div class="acts">${btn('bill', '開票', bill, bill ? '通知會計開票' : '沒有待開票的期數')}${btn('collect', '收款', collect, collect ? '通知會計收款／催收' : '沒有已開票待收款的期數')}${o.acceptedAt ? '' : btn('accept', '驗收', acc.ok, acc.ok ? '整案驗收' : acc.reason)}</div>`
+  return `<div class="acts">${btn('bill', '開票', bill, bill ? '通知會計開票' : '沒有待開票的期數')}${btn('collect', '收款', collect, collect ? '通知會計收款／催收' : '沒有已開票待收款的期數')}</div>`
 }
 
 const isRenewal = (o: Order) => !!deals.find((d) => d.id === o.dealId)?.renewalOfDealId
@@ -389,7 +387,6 @@ watch(
 const { goDealNo } = useJump()
 const billing = ref<Order | null>(null)
 const collecting = ref<Order | null>(null)
-const accepting = ref<Order | null>(null)
 function onRowClicked(e: RowClickedEvent<Order>) {
   /* 點商機編號：開商機抽屜，不開訂單抽屜 */
   const target = (e.event as MouseEvent | undefined)?.target as HTMLElement | null
@@ -407,7 +404,6 @@ function onRowClicked(e: RowClickedEvent<Order>) {
     if (!o) return
     if (act.dataset.act === 'bill') billing.value = o
     if (act.dataset.act === 'collect') collecting.value = o
-    if (act.dataset.act === 'accept') accepting.value = o
     return
   }
   /* 停用的動作按鈕點下去不開抽屜 */
@@ -498,7 +494,6 @@ function close() {
     <SoDrawer :order-id="openId" @close="close" />
     <BillingRequestDialog :order="billing" @close="billing = null; refresh()" />
     <CollectNoticeDialog :order="collecting" @close="collecting = null; refresh()" />
-    <AcceptDialog :order="accepting" @close="accepting = null; refresh()" />
   </div>
 </template>
 
